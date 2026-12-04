@@ -1,0 +1,134 @@
+// Tests for the Obsidian-independent core. Unit tests always run; integration tests run against the
+// local test Wallabag when WB_URL etc. are set (see test/README.md).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
+import { entryVariables, noteFileName, noteText } from '../src/core/note';
+import { WallabagClient } from '../src/core/api';
+import { syncEntries, scopeToQuery, type SyncSettings, type SyncedRecord } from '../src/core/sync';
+import type { HttpFn, WallabagEntry } from '../src/core/types';
+
+const md = (h: string) => h.replace(/<[^>]+>/g, '').trim();
+
+test('server URL normalisation (old issues #39, #45)', () => {
+	assert.equal(normalizeServerUrl('app.wallabag.it/'), 'https://app.wallabag.it');
+	assert.equal(normalizeServerUrl('http://h:8090//'), 'http://h:8090');
+	assert.equal(normalizeServerUrl('https://x.org/api'), 'https://x.org');
+});
+
+test('YAML-safe titles (colon, quotes, question mark)', () => {
+	const t = `Lord of the Rings: Why it's a "good" book?`;
+	assert.equal(JSON.parse(yamlString(t)), t);
+});
+
+test('file names are sanitised', () => {
+	assert.equal(sanitizeFileName('A/B testing: notes #1 [draft]'), 'A B testing notes 1 draft');
+	assert.equal(sanitizeFileName('...'), 'Untitled');
+});
+
+test('templates', () => {
+	assert.equal(renderTemplate('{{ created_date }} {{title}} {{nope}}', { created_date: '2026-12-04', title: 'X' }), '2026-12-04 X ');
+});
+
+const entry = (o: Partial<WallabagEntry> = {}): WallabagEntry => ({
+	id: 7, url: 'https://e.com/a', title: 'T: x', content: '<p>Hi</p>', is_archived: 0, is_starred: 1,
+	tags: [{ id: 1, label: 'reading list', slug: 'reading-list' }], annotations: [], published_by: ['Ann Author'],
+	published_at: null, created_at: '2026-12-01T10:00:00+0000', updated_at: '2026-12-01T10:00:00+0000',
+	archived_at: null, starred_at: null, reading_time: 3, domain_name: 'e.com', preview_picture: null, language: 'en', ...o,
+});
+
+test('note variables: tag labels not slugs (#53), authors (#47)', () => {
+	const v = entryVariables(entry(), 'https://w', md);
+	assert.equal(v.tags_yaml, '["reading-list"]');
+	assert.equal(v.tag_labels, 'reading list');
+	assert.equal(v.authors_yaml, '["Ann Author"]');
+	assert.equal(v.wallabag_link, 'https://w/view/7');
+	assert.equal(noteFileName(v, '{{created_date}} {{title}}'), '2026-12-01 T x.md');
+	assert.match(noteText(v, ''), /title: "T: x"/);
+});
+
+function memVault() {
+	const files = new Map<string, string>(); const folders = new Set<string>();
+	return {
+		files, folders,
+		ensureFolder: async (p: string) => { folders.add(p); },
+		exists: async (p: string) => files.has(p),
+		write: async (p: string, t: string) => { files.set(p, t); },
+	};
+}
+const settings = (o: Partial<SyncSettings> = {}): SyncSettings => ({
+	folder: 'Wallabag', scope: 'all', sinceDays: 0, updateMode: 'create-once', onlyWithAnnotations: false,
+	fileNameTemplate: '{{title}}', noteTemplate: '', tagPrefix: '', ...o,
+});
+
+test('sync: creates folder (#36), create-once keeps edits, update mode rewrites changed entries (#58)', async () => {
+	const v = memVault(); const synced: Record<string, SyncedRecord> = {};
+	let r = await syncEntries([entry()], settings(), synced, v, 'https://w', md);
+	assert.deepEqual([r.created, r.updated, r.skipped], [1, 0, 0]);
+	assert.ok(v.folders.has('Wallabag'));
+	r = await syncEntries([entry({ updated_at: '2026-12-02T00:00:00+0000' })], settings(), synced, v, 'https://w', md);
+	assert.deepEqual([r.created, r.updated, r.skipped], [0, 0, 1]);
+	r = await syncEntries([entry({ updated_at: '2026-12-02T00:00:00+0000', title: 'New' })], settings({ updateMode: 'update' }), synced, v, 'https://w', md);
+	assert.deepEqual([r.created, r.updated], [0, 1]);
+	assert.match(v.files.get('Wallabag/T x.md') ?? '', /title: "New"/); // same path kept, content updated
+});
+
+test('sync: same title for two articles does not overwrite', async () => {
+	const v = memVault(); const synced: Record<string, SyncedRecord> = {};
+	await syncEntries([entry(), entry({ id: 8 })], settings(), synced, v, 'https://w', md);
+	assert.ok(v.files.has('Wallabag/T x.md') && v.files.has('Wallabag/T x (8).md'));
+});
+
+test('sync: only with annotations (#59)', async () => {
+	const v = memVault();
+	const r = await syncEntries([entry(), entry({ id: 9, annotations: [{ id: 1, text: 'n', quote: 'q', created_at: '', updated_at: '' }] })], settings({ onlyWithAnnotations: true }), {}, v, 'https://w', md);
+	assert.deepEqual([r.created, r.skipped], [1, 1]);
+});
+
+test('scope mapping', () => {
+	assert.deepEqual(scopeToQuery('unread'), { archive: 0 });
+	assert.deepEqual(scopeToQuery('starred'), { starred: 1 });
+});
+
+test('token refresh failure falls back to login and keeps credentials (#43)', async () => {
+	let calls: string[] = [];
+	const http: HttpFn = async (req) => {
+		calls.push(req.url + ' ' + (req.body?.match(/grant_type=(\w+)/)?.[1] ?? ''));
+		if (req.url.endsWith('/oauth/v2/token')) {
+			if (req.body?.includes('refresh_token')) return { status: 400, json: { error: 'invalid_grant' } };
+			return { status: 200, json: { access_token: 'A2', refresh_token: 'R2', expires_in: 3600 } };
+		}
+		return { status: 200, json: { page: 1, pages: 1, total: 0, _embedded: { items: [] } } };
+	};
+	const creds = { serverUrl: 'https://w', clientId: 'c', clientSecret: 's', username: 'u', password: 'p' };
+	const c = new WallabagClient(http, creds, { accessToken: 'old', refreshToken: 'R1', expiresAt: 0 }, () => {});
+	await c.listEntries();
+	assert.deepEqual(calls.map((x) => x.split(' ')[1]), ['refresh_token', 'password', '']);
+	assert.equal(creds.password, 'p');
+});
+
+const live = process.env.WB_URL;
+test('integration: real local Wallabag', { skip: !live }, async () => {
+	const http: HttpFn = async (req) => {
+		const res = await fetch(req.url, { method: req.method, headers: { ...(req.headers ?? {}), ...(req.contentType ? { 'Content-Type': req.contentType } : {}) }, body: req.body });
+		return { status: res.status, json: await res.json().catch(() => null) };
+	};
+	const c = new WallabagClient(http, { serverUrl: process.env.WB_URL!, clientId: process.env.WB_CLIENT_ID!, clientSecret: process.env.WB_CLIENT_SECRET!, username: process.env.WB_USER!, password: process.env.WB_PASS! }, null, () => {});
+	const all = await c.listEntries({ perPage: 2 }); // forces paging
+	assert.ok(all.length >= 3, 'fixtures present');
+	const archived = await c.listEntries(scopeToQuery('archived'));
+	assert.ok(archived.every((e) => e.is_archived === 1 || e.is_archived === true));
+	const v = memVault(); const synced: Record<string, SyncedRecord> = {};
+	const r = await syncEntries(all, settings({ fileNameTemplate: '{{created_date}} {{title}}' }), synced, v, process.env.WB_URL!, md);
+	assert.equal(r.errors.length, 0);
+	const lotr = [...v.files.entries()].find(([p]) => p.includes('Lord of the Rings'));
+	assert.ok(lotr, 'LOTR note written');
+	assert.match(lotr![1], /authors: \["J. R. R. Tolkien", "Christopher Tolkien"\]/);
+	assert.match(lotr![1], /tags: \["reading-list", "fantasy"\]/);
+	const p3 = all.find((e) => e.title.startsWith('A/B'))!;
+	const upd = await c.updateEntry(p3.id, { starred: 1 });
+	assert.ok(upd.is_starred === 1 || upd.is_starred === true, 'starred via PATCH');
+	await c.updateEntry(p3.id, { starred: 0 });
+	const plain = [...v.files.values()].find((t) => t.includes('Plain article'));
+	assert.match(plain ?? '', /> Hello world\.\n\nmy note/);
+});

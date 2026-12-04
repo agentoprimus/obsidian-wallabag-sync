@@ -1,0 +1,84 @@
+// Sync engine, independent of Obsidian: decides which entries become/updated notes.
+import type { WallabagEntry } from './types';
+import { entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
+
+export type Scope = 'unread' | 'archived' | 'starred' | 'all';
+export type UpdateMode = 'create-once' | 'update';
+
+export interface SyncSettings {
+	folder: string;
+	scope: Scope;
+	sinceDays: number; // 0 = no limit
+	updateMode: UpdateMode;
+	onlyWithAnnotations: boolean;
+	fileNameTemplate: string;
+	noteTemplate: string;
+	tagPrefix: string;
+}
+
+/** What the plugin remembers per synced entry (kept in plugin data, so it travels with Obsidian Sync). */
+export interface SyncedRecord {
+	path: string;
+	updatedAt: string;
+}
+
+export interface VaultPort {
+	ensureFolder(path: string): Promise<void>;
+	exists(path: string): Promise<boolean>;
+	write(path: string, text: string): Promise<void>; // create or overwrite
+}
+
+export interface SyncResult {
+	created: number;
+	updated: number;
+	skipped: number;
+	errors: string[];
+}
+
+export function scopeToQuery(scope: Scope): { archive?: 0 | 1; starred?: 0 | 1 } {
+	if (scope === 'unread') return { archive: 0 };
+	if (scope === 'archived') return { archive: 1 };
+	if (scope === 'starred') return { starred: 1 };
+	return {};
+}
+
+function joinPath(folder: string, name: string): string {
+	const f = folder.replace(/^\/+|\/+$/g, '');
+	return f ? `${f}/${name}` : name;
+}
+
+export async function syncEntries(
+	entries: WallabagEntry[],
+	settings: SyncSettings,
+	synced: Record<string, SyncedRecord>,
+	vault: VaultPort,
+	serverUrl: string,
+	htmlToMd: HtmlToMarkdown
+): Promise<SyncResult> {
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
+	await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
+	for (const e of entries) {
+		try {
+			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
+			const key = String(e.id);
+			const prev = synced[key];
+			if (prev && (settings.updateMode === 'create-once' || prev.updatedAt === e.updated_at)) {
+				// create-once keeps the user's edits (and respects deleted notes); unchanged entries need no rewrite
+				r.skipped++;
+				continue;
+			}
+			const vars = entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix);
+			let path = prev?.path ?? joinPath(settings.folder, noteFileName(vars, settings.fileNameTemplate));
+			if (!prev && (await vault.exists(path))) {
+				// different article with the same title: add the id instead of overwriting someone's note
+				path = path.replace(/\.md$/, ` (${e.id}).md`);
+			}
+			await vault.write(path, noteText(vars, settings.noteTemplate));
+			synced[key] = { path, updatedAt: e.updated_at };
+			if (prev) r.updated++; else r.created++;
+		} catch (err) {
+			r.errors.push(`#${e.id} ${e.title}: ${(err as Error).message}`);
+		}
+	}
+	return r;
+}

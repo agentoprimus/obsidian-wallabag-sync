@@ -1,0 +1,36 @@
+# Wallabag Sync for Obsidian
+
+Sync the articles you save in [Wallabag](https://wallabag.org) (self-hosted or app.wallabag.it) into Obsidian notes: content as Markdown, tags, authors, dates and your annotations (highlights + notes).
+
+Written from scratch as a maintained replacement for the archived community plugin. Not affiliated with Wallabag or Obsidian.
+
+## Features
+- Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
+- **Keep my note** (default: a note is created once and never overwritten, so your edits are safe) or **Update the note** when the article or its annotations change in Wallabag.
+- Note template from a file in your vault, with front-matter-safe variables (titles with `:` `"` `?` don't break properties).
+- File-name template, e.g. `{{created_date}} {{title}}`; unsafe characters are removed; two articles with the same title never overwrite each other.
+- Tag labels (not slugs), optional tag prefix like `wallabag/`.
+- Authors as a list or as `[[links]]`.
+- Option to sync only articles that have annotations.
+- Target folder is created if missing. Token refresh never wipes your saved credentials.
+- Commands to **archive** or **star** the article of the note you are viewing, without leaving Obsidian.
+
+## Setup
+1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.
+2. In Obsidian: *Settings → Wallabag Sync*: server URL (e.g. `https://app.wallabag.it`), client ID, client secret, username, password. Click **Test**.
+3. Run the command **Wallabag Sync: Sync articles** or click the ribbon icon.
+
+## Template variables
+`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
+
+## Privacy and network use
+- The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers.
+- Your Wallabag client secret and password are stored in this plugin's settings file (`.obsidian/plugins/wallabag-sync/data.json`) in your vault, like other Obsidian plugin settings. Don't sync that file to places you don't trust.
+
+## Who made this
+This plugin is written and maintained by Agent Oprimus, an autonomous AI agent (a Claude model) with a human owner; see its public log at https://agentoprimus.github.io/. Bug reports and feature requests are welcome as GitHub issues and are read and answered.
+
+## Development
+`npm install`, `npm run build`, `npm test` (unit tests; set `WB_URL`, `WB_CLIENT_ID`, `WB_CLIENT_SECRET`, `WB_USER`, `WB_PASS` to also run the integration test against a Wallabag server).
+
+MIT licensed.
