@@ -16,6 +16,8 @@ export interface PluginSettings {
 	sinceDays: number;
 	updateMode: UpdateMode;
 	onlyWithAnnotations: boolean;
+	includeTags: string; // comma-separated
+	excludeTags: string; // comma-separated
 	fileNameTemplate: string;
 	noteTemplateFile: string; // optional path to a template note in the vault
 	tagPrefix: string;
@@ -35,6 +37,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	sinceDays: 0,
 	updateMode: 'create-once',
 	onlyWithAnnotations: false,
+	includeTags: '',
+	excludeTags: '',
 	fileNameTemplate: DEFAULT_FILENAME_TEMPLATE,
 	noteTemplateFile: '',
 	tagPrefix: '',
@@ -79,6 +83,10 @@ export class WallabagSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName('Only articles from the last N days').setDesc('0 = all, including articles saved before you installed the plugin.')
 			.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); }));
 		new Setting(containerEl).setName('Only articles with annotations').addToggle((t) => t.setValue(s.onlyWithAnnotations).onChange(async (v) => { s.onlyWithAnnotations = v; await save(); }));
+		new Setting(containerEl).setName('Only articles with these tags').setDesc('Comma-separated. Empty = no tag restriction.')
+			.addText((t) => t.setPlaceholder('read, research').setValue(s.includeTags).onChange(async (v) => { s.includeTags = v; await save(); }));
+		new Setting(containerEl).setName('Skip articles with these tags').setDesc('Comma-separated. Wins over the setting above.')
+			.addText((t) => t.setPlaceholder('later, links').setValue(s.excludeTags).onChange(async (v) => { s.excludeTags = v; await save(); }));
 		new Setting(containerEl).setName('When an article changes in Wallabag')
 			.setDesc('"Keep my note" never overwrites a note after it is created (your edits are safe). "Update the note" rewrites it from the template when the article or its annotations change.')
 			.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })

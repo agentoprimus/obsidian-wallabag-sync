@@ -1,6 +1,6 @@
-import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile } from 'obsidian';
+import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requestUrl, Setting, TFile } from 'obsidian';
 import { WallabagClient, WallabagError } from './core/api';
-import { scopeToQuery, syncEntries, type VaultPort } from './core/sync';
+import { parseTagList, scopeToQuery, syncEntries, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
 
@@ -15,6 +15,22 @@ export default class WallabagSyncPlugin extends Plugin {
 		this.addRibbonIcon('book-down', 'Sync Wallabag articles', () => this.sync());
 		this.addCommand({ id: 'archive-current', name: 'Archive this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { archive: 1 }, 'archived') });
 		this.addCommand({ id: 'star-current', name: 'Star this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { starred: 1 }, 'starred') });
+		this.addCommand({ id: 'tag-current', name: 'Add tags to this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (id) => {
+			new TextPromptModal(this.app, 'Add tags in Wallabag', 'Comma-separated tags', 'Add', (v) => {
+				const tags = parseTagList(v);
+				if (!tags.length) return;
+				this.client().addTags(id, tags)
+					.then(() => new Notice(`Wallabag: added ${tags.join(', ')}.`))
+					.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
+			}).open();
+		}) });
+		this.addCommand({ id: 'delete-current', name: 'Delete this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (id) => {
+			new ConfirmModal(this.app, 'Delete in Wallabag?', 'The article is deleted on your Wallabag server. This note stays in your vault.', 'Delete', () => {
+				this.client().deleteEntry(id)
+					.then(() => new Notice('Wallabag: article deleted. The note was kept.'))
+					.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
+			}).open();
+		}) });
 		if (this.settings.syncOnStartup) {
 			this.app.workspace.onLayoutReady(() => { void this.sync(true); });
 		}
@@ -105,6 +121,13 @@ export default class WallabagSyncPlugin extends Plugin {
 		return true;
 	}
 
+	private withEntry(checking: boolean, run: (id: number) => void): boolean {
+		const id = this.activeEntryId();
+		if (id === null) return false;
+		if (!checking) run(id);
+		return true;
+	}
+
 	async sync(quiet = false) {
 		if (this.running) { new Notice('Wallabag: a sync is already running.'); return; }
 		this.running = true;
@@ -119,6 +142,7 @@ export default class WallabagSyncPlugin extends Plugin {
 			const r = await syncEntries(entries, {
 				folder: s.folder, scope: s.scope, sinceDays: s.sinceDays, updateMode: s.updateMode,
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
+				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
 				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix,
 			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown);
 			await this.saveSettings();
@@ -135,4 +159,36 @@ export default class WallabagSyncPlugin extends Plugin {
 			this.running = false;
 		}
 	}
+}
+
+class TextPromptModal extends Modal {
+	private value = '';
+	constructor(app: App, private heading: string, private placeholder: string, private cta: string, private onSubmit: (v: string) => void) {
+		super(app);
+	}
+	onOpen() {
+		this.titleEl.setText(this.heading);
+		new Setting(this.contentEl).addText((t) => {
+			t.setPlaceholder(this.placeholder).onChange((v) => { this.value = v; });
+			t.inputEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); this.submit(); } });
+			window.setTimeout(() => t.inputEl.focus(), 0);
+		});
+		new Setting(this.contentEl).addButton((b) => b.setButtonText(this.cta).setCta().onClick(() => this.submit()));
+	}
+	private submit() { this.close(); this.onSubmit(this.value); }
+	onClose() { this.contentEl.empty(); }
+}
+
+class ConfirmModal extends Modal {
+	constructor(app: App, private heading: string, private text: string, private cta: string, private onConfirm: () => void) {
+		super(app);
+	}
+	onOpen() {
+		this.titleEl.setText(this.heading);
+		this.contentEl.createEl('p', { text: this.text });
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText('Cancel').onClick(() => this.close()))
+			.addButton((b) => b.setButtonText(this.cta).setWarning().onClick(() => { this.close(); this.onConfirm(); }));
+	}
+	onClose() { this.contentEl.empty(); }
 }

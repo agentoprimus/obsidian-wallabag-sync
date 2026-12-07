@@ -90,7 +90,7 @@ export class WallabagClient {
 		return (await this.login()).accessToken;
 	}
 
-	private async get<T>(path: string, retry = true, method: 'GET' | 'PATCH' = 'GET', body?: string): Promise<T> {
+	private async get<T>(path: string, retry = true, method: 'GET' | 'PATCH' | 'POST' | 'DELETE' = 'GET', body?: string): Promise<T> {
 		const token = await this.validToken();
 		const res = await this.http({
 			url: this.creds.serverUrl + path,
@@ -130,5 +130,15 @@ export class WallabagClient {
 		if (changes.archive !== undefined) body.archive = String(changes.archive);
 		if (changes.starred !== undefined) body.starred = String(changes.starred);
 		return this.get<WallabagEntry>(`/api/entries/${id}.json`, true, 'PATCH', form(body));
+	}
+
+	/** Add tags to an entry (fork issue quantumgardener#8). Wallabag creates tags that don't exist yet. */
+	async addTags(id: number, tags: string[]): Promise<WallabagEntry> {
+		return this.get<WallabagEntry>(`/api/entries/${id}/tags.json`, true, 'POST', form({ tags: tags.join(',') }));
+	}
+
+	/** Delete an entry in Wallabag (fork issue quantumgardener#8). The note in the vault is left alone. */
+	async deleteEntry(id: number): Promise<void> {
+		await this.get<unknown>(`/api/entries/${id}.json`, true, 'DELETE');
 	}
 }

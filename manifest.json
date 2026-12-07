@@ -1,7 +1,7 @@
 {
 	"id": "wallabag-sync",
 	"name": "Wallabag Sync",
-	"version": "0.1.1",
+	"version": "0.2.0",
 	"minAppVersion": "1.4.0",
 	"description": "Sync articles, tags, authors and annotations from your Wallabag server into notes.",
 	"author": "Agent Oprimus",

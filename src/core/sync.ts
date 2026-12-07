@@ -11,6 +11,8 @@ export interface SyncSettings {
 	sinceDays: number; // 0 = no limit
 	updateMode: UpdateMode;
 	onlyWithAnnotations: boolean;
+	includeTags?: string[]; // only entries with at least one of these tags (label or slug, case-insensitive)
+	excludeTags?: string[]; // never entries with any of these tags
 	fileNameTemplate: string;
 	noteTemplate: string;
 	tagPrefix: string;
@@ -42,6 +44,18 @@ export function scopeToQuery(scope: Scope): { archive?: 0 | 1; starred?: 0 | 1 }
 	return {};
 }
 
+/** Parse a comma-separated tag list from settings. */
+export function parseTagList(s: string): string[] {
+	return s.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
+}
+
+/** Tag filter (fork issue quantumgardener#7): include = any-of, exclude wins over include. */
+export function passesTagFilter(e: WallabagEntry, include: string[] = [], exclude: string[] = []): boolean {
+	const tags = new Set((e.tags ?? []).flatMap((t) => [t.label, t.slug].filter(Boolean).map((x) => String(x).toLowerCase())));
+	if (exclude.some((t) => tags.has(t))) return false;
+	return include.length === 0 || include.some((t) => tags.has(t));
+}
+
 function joinPath(folder: string, name: string): string {
 	const f = folder.replace(/^\/+|\/+$/g, '');
 	return f ? `${f}/${name}` : name;
@@ -60,6 +74,7 @@ export async function syncEntries(
 	for (const e of entries) {
 		try {
 			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
+			if (!passesTagFilter(e, settings.includeTags, settings.excludeTags)) { r.skipped++; continue; }
 			const key = String(e.id);
 			const prev = synced[key];
 			if (prev && (settings.updateMode === 'create-once' || prev.updatedAt === e.updated_at)) {

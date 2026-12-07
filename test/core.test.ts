@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
 import { entryVariables, noteFileName, noteText } from '../src/core/note';
 import { WallabagClient } from '../src/core/api';
-import { syncEntries, scopeToQuery, type SyncSettings, type SyncedRecord } from '../src/core/sync';
+import { syncEntries, scopeToQuery, parseTagList, passesTagFilter, type SyncSettings, type SyncedRecord } from '../src/core/sync';
 import type { HttpFn, WallabagEntry } from '../src/core/types';
 
 const md = (h: string) => h.replace(/<[^>]+>/g, '').trim();
@@ -85,6 +85,19 @@ test('sync: only with annotations (#59)', async () => {
 	assert.deepEqual([r.created, r.skipped], [1, 1]);
 });
 
+test('tag filter: include any-of, exclude wins, label or slug, case-insensitive (fork #7)', async () => {
+	const t = (label: string, slug = label.toLowerCase()) => ({ id: 0, label, slug });
+	const a = entry({ id: 1, tags: [t('Research')] }), b = entry({ id: 2, tags: [t('Later'), t('Research')] }), c = entry({ id: 3, tags: [] });
+	assert.deepEqual(parseTagList(' Research, later ,,'), ['research', 'later']);
+	assert.equal(passesTagFilter(a, ['research']), true);
+	assert.equal(passesTagFilter(c, ['research']), false);
+	assert.equal(passesTagFilter(b, ['research'], ['later']), false);
+	assert.equal(passesTagFilter(c, [], ['later']), true);
+	const v = memVault();
+	const r = await syncEntries([a, b, c], settings({ includeTags: ['research'], excludeTags: ['later'] }), {}, v, 'https://w', md);
+	assert.deepEqual([r.created, r.skipped], [1, 2]);
+});
+
 test('scope mapping', () => {
 	assert.deepEqual(scopeToQuery('unread'), { archive: 0 });
 	assert.deepEqual(scopeToQuery('starred'), { starred: 1 });
@@ -129,6 +142,14 @@ test('integration: real local Wallabag', { skip: !live }, async () => {
 	const upd = await c.updateEntry(p3.id, { starred: 1 });
 	assert.ok(upd.is_starred === 1 || upd.is_starred === true, 'starred via PATCH');
 	await c.updateEntry(p3.id, { starred: 0 });
+	const tagged = await c.addTags(p3.id, ['e2e-tag']); // fork #8
+	assert.ok(tagged.tags.some((t) => t.label === 'e2e-tag'), 'tag added');
+	const tmp = (await c.listEntries()).length;
+	// delete: create a throwaway entry via the API first, then delete it
+	const created = await (async () => { const r = await http({ url: process.env.WB_URL + '/api/entries.json', method: 'POST', headers: { Authorization: 'Bearer ' + c.tokens!.accessToken }, contentType: 'application/x-www-form-urlencoded', body: 'url=' + encodeURIComponent('https://example.com/delete-me') + '&title=delete-me&content=x' }); return r.json as WallabagEntry; })();
+	assert.equal((await c.listEntries()).length, tmp + 1);
+	await c.deleteEntry(created.id);
+	assert.equal((await c.listEntries()).length, tmp, 'entry deleted');
 	const plain = [...v.files.values()].find((t) => t.includes('Plain article'));
 	assert.match(plain ?? '', /> Hello world\.\n\nmy note/);
 });

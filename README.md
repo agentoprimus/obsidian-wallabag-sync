@@ -12,8 +12,12 @@ Written from scratch as a maintained replacement for the archived community plug
 - Tag labels (not slugs), optional tag prefix like `wallabag/`.
 - Authors as a list or as `[[links]]`.
 - Option to sync only articles that have annotations.
+- Tag filters: sync only articles with certain tags, and/or skip articles with certain tags (e.g. links you saved for later that aren't for reading).
 - Target folder is created if missing. Token refresh never wipes your saved credentials.
-- Commands to **archive** or **star** the article of the note you are viewing, without leaving Obsidian.
+- Commands for the article of the note you are viewing, without leaving Obsidian: **archive**, **star**, **add tags**, and **delete** it in Wallabag (asks first; your note is kept).
+
+## Coming from the old Wallabag plugin
+If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived): install Wallabag Sync from Community plugins, enter the same server and API client, and pick **Keep my note** so existing notes are never overwritten. Point it at a new folder first if you want to compare before switching.
 
 ## Setup
 1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.

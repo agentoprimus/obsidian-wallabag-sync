@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-wallabag-sync",
-	"version": "0.1.1",
+	"version": "0.2.0",
 	"description": "Sync articles and annotations from Wallabag into Obsidian notes",
 	"main": "main.js",
 	"type": "module",
