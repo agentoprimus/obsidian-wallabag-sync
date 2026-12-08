@@ -78,7 +78,11 @@ export default class WallabagSyncPlugin extends Plugin {
 			ensureFolder: async (p) => {
 				const path = normalizePath(p || '/');
 				if (path === '/' || vault.getAbstractFileByPath(path)) return;
-				await vault.createFolder(path);
+				let cur = '';
+				for (const seg of path.split('/')) { // create parents one by one (folder templates like Wallabag/{{status}})
+					cur = cur ? `${cur}/${seg}` : seg;
+					if (!vault.getAbstractFileByPath(cur)) await vault.createFolder(cur);
+				}
 			},
 			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
 			write: async (p, text) => {

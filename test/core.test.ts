@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
 import { entryVariables, noteFileName, noteText } from '../src/core/note';
 import { WallabagClient } from '../src/core/api';
-import { syncEntries, scopeToQuery, parseTagList, passesTagFilter, type SyncSettings, type SyncedRecord } from '../src/core/sync';
+import { syncEntries, scopeToQuery, parseTagList, passesTagFilter, entryFolder, type SyncSettings, type SyncedRecord } from '../src/core/sync';
 import type { HttpFn, WallabagEntry } from '../src/core/types';
 
 const md = (h: string) => h.replace(/<[^>]+>/g, '').trim();
@@ -96,6 +96,19 @@ test('tag filter: include any-of, exclude wins, label or slug, case-insensitive 
 	const v = memVault();
 	const r = await syncEntries([a, b, c], settings({ includeTags: ['research'], excludeTags: ['later'] }), {}, v, 'https://w', md);
 	assert.deepEqual([r.created, r.skipped], [1, 2]);
+});
+
+test('folder templates: status/year/tag subfolders, empty segments dropped (old #23, #51)', async () => {
+	assert.equal(entryFolder('Wallabag', { status: 'x' }), 'Wallabag');
+	assert.equal(entryFolder('Wallabag/{{status}}', { status: 'archived' }), 'Wallabag/archived');
+	assert.equal(entryFolder('Wallabag/{{first_tag}}/{{created_year}}', { first_tag: '', created_year: '2026' }), 'Wallabag/2026');
+	const unsafe = entryFolder('Wallabag/{{first_tag}}', { first_tag: 'a:b/c' });
+	assert.ok(!unsafe.includes(':') && unsafe.split('/').length === 2, unsafe); // tag text cannot add folders or bad characters
+	const v = memVault();
+	const r = await syncEntries([entry({ id: 1, is_archived: 1 }), entry({ id: 2, title: 'Other', is_archived: 0 })], settings({ folder: 'W/{{status}}' }), {}, v, 'https://w', md);
+	assert.equal(r.created, 2);
+	const paths = [...v.files.keys()].sort();
+	assert.ok(paths[0].startsWith('W/archived/') && paths[1].startsWith('W/unread/'), paths.join(','));
 });
 
 test('scope mapping', () => {

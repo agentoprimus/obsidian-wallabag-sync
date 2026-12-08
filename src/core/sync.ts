@@ -1,6 +1,7 @@
 // Sync engine, independent of Obsidian: decides which entries become/updated notes.
 import type { WallabagEntry } from './types';
 import { entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
+import { renderTemplate, sanitizeFileName } from './text';
 
 export type Scope = 'unread' | 'archived' | 'starred' | 'all';
 export type UpdateMode = 'create-once' | 'update';
@@ -56,6 +57,17 @@ export function passesTagFilter(e: WallabagEntry, include: string[] = [], exclud
 	return include.length === 0 || include.some((t) => tags.has(t));
 }
 
+/** Folder for one entry: the folder setting may contain variables, e.g. "Wallabag/{{status}}" or "Wallabag/{{created_year}}".
+ * Each path segment is rendered and sanitised; empty segments (e.g. no tags) are dropped. */
+export function entryFolder(folderTemplate: string, vars: Record<string, string>): string {
+	if (!folderTemplate.includes('{{')) return folderTemplate;
+	return folderTemplate.split('/')
+		.map((seg) => (seg.includes('{{') ? renderTemplate(seg, vars).trim() : seg))
+		.filter((seg) => seg !== '')
+		.map((seg) => sanitizeFileName(seg, 80))
+		.join('/');
+}
+
 function joinPath(folder: string, name: string): string {
 	const f = folder.replace(/^\/+|\/+$/g, '');
 	return f ? `${f}/${name}` : name;
@@ -70,7 +82,8 @@ export async function syncEntries(
 	htmlToMd: HtmlToMarkdown
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
-	await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
+	const templated = settings.folder.includes('{{');
+	if (!templated) await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
 	for (const e of entries) {
 		try {
 			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
@@ -83,7 +96,9 @@ export async function syncEntries(
 				continue;
 			}
 			const vars = entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix);
-			let path = prev?.path ?? joinPath(settings.folder, noteFileName(vars, settings.fileNameTemplate));
+			const folder = templated ? entryFolder(settings.folder, vars) : settings.folder;
+			if (templated && !prev) await vault.ensureFolder(folder); // nested folders created as needed
+			let path = prev?.path ?? joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
 			if (!prev && (await vault.exists(path))) {
 				// different article with the same title: add the id instead of overwriting someone's note
 				path = path.replace(/\.md$/, ` (${e.id}).md`);

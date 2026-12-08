@@ -13,6 +13,7 @@ Written from scratch as a maintained replacement for the archived community plug
 - Authors as a list or as `[[links]]`.
 - Option to sync only articles that have annotations.
 - Tag filters: sync only articles with certain tags, and/or skip articles with certain tags (e.g. links you saved for later that aren't for reading).
+- Folder can be a template to sort notes into subfolders, e.g. `Wallabag/{{status}}` (unread/archived), `Wallabag/{{created_year}}` or `Wallabag/{{first_tag}}`. Folders are created if missing.
 - Target folder is created if missing. Token refresh never wipes your saved credentials.
 - Commands for the article of the note you are viewing, without leaving Obsidian: **archive**, **star**, **add tags**, and **delete** it in Wallabag (asks first; your note is kept).
 
@@ -25,7 +26,7 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 3. Run the command **Wallabag Sync: Sync articles** or click the ribbon icon.
 
 ## Template variables
-`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
+`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
 
 ## Privacy and network use
 - The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers.

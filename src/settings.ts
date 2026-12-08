@@ -75,7 +75,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName('Test connection').addButton((b) => b.setButtonText('Test').onClick(() => this.plugin.testConnection()));
 
 		new Setting(containerEl).setName('What to sync').setHeading();
-		new Setting(containerEl).setName('Folder').setDesc('Created if it does not exist.')
+		new Setting(containerEl).setName('Folder').setDesc('Created if it does not exist. Can use variables to sort notes into subfolders, e.g. Wallabag/{{status}} (unread/archived), Wallabag/{{created_year}} or Wallabag/{{first_tag}}. Existing notes are not moved.')
 			.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); }));
 		new Setting(containerEl).setName('Articles').addDropdown((d) => d
 			.addOptions({ all: 'All', unread: 'Unread only', archived: 'Archived only', starred: 'Starred only' })
