@@ -17,6 +17,7 @@ export interface SyncSettings {
 	fileNameTemplate: string;
 	noteTemplate: string;
 	tagPrefix: string;
+	moveNotes?: boolean; // templated folder: move an existing note when its folder changes (e.g. unread -> archived)
 }
 
 /** What the plugin remembers per synced entry (kept in plugin data, so it travels with Obsidian Sync). */
@@ -29,12 +30,14 @@ export interface VaultPort {
 	ensureFolder(path: string): Promise<void>;
 	exists(path: string): Promise<boolean>;
 	write(path: string, text: string): Promise<void>; // create or overwrite
+	rename(from: string, to: string): Promise<void>; // move a note (keeps links up to date in Obsidian)
 }
 
 export interface SyncResult {
 	created: number;
 	updated: number;
 	skipped: number;
+	moved: number;
 	errors: string[];
 }
 
@@ -81,7 +84,7 @@ export async function syncEntries(
 	serverUrl: string,
 	htmlToMd: HtmlToMarkdown
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
 	if (!templated) await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
 	for (const e of entries) {
@@ -89,7 +92,21 @@ export async function syncEntries(
 			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
 			if (!passesTagFilter(e, settings.includeTags, settings.excludeTags)) { r.skipped++; continue; }
 			const key = String(e.id);
-			const prev = synced[key];
+			let prev = synced[key];
+			if (prev && templated && settings.moveNotes) {
+				// issue #1: notes follow the entry, e.g. Wallabag/{{status}} moves a note from unread/ to archived/
+				const target = entryFolder(settings.folder, entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix));
+				const name = prev.path.split('/').pop() as string;
+				const current = prev.path.slice(0, prev.path.length - name.length).replace(/\/+$/, '');
+				if (current !== target.replace(/^\/+|\/+$/g, '') && (await vault.exists(prev.path))) {
+					await vault.ensureFolder(target);
+					let to = joinPath(target, name);
+					if (await vault.exists(to)) to = to.replace(/\.md$/, ` (${e.id}).md`);
+					await vault.rename(prev.path, to);
+					prev = synced[key] = { path: to, updatedAt: prev.updatedAt };
+					r.moved++;
+				}
+			}
 			if (prev && (settings.updateMode === 'create-once' || prev.updatedAt === e.updated_at)) {
 				// create-once keeps the user's edits (and respects deleted notes); unchanged entries need no rewrite
 				r.skipped++;

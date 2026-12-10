@@ -54,6 +54,7 @@ function memVault() {
 		ensureFolder: async (p: string) => { folders.add(p); },
 		exists: async (p: string) => files.has(p),
 		write: async (p: string, t: string) => { files.set(p, t); },
+		rename: async (a: string, b: string) => { files.set(b, files.get(a) as string); files.delete(a); },
 	};
 }
 const settings = (o: Partial<SyncSettings> = {}): SyncSettings => ({
@@ -109,6 +110,25 @@ test('folder templates: status/year/tag subfolders, empty segments dropped (old 
 	assert.equal(r.created, 2);
 	const paths = [...v.files.keys()].sort();
 	assert.ok(paths[0].startsWith('W/archived/') && paths[1].startsWith('W/unread/'), paths.join(','));
+});
+
+test('move notes: archiving moves unread/ -> archived/, keeps edits, respects deleted notes and the toggle (issue #1)', async () => {
+	const v = memVault(); const synced: Record<string, SyncedRecord> = {};
+	const st = settings({ folder: 'W/{{status}}', moveNotes: true });
+	await syncEntries([entry({ id: 1 }), entry({ id: 2, title: 'Gone' })], st, synced, v, 'https://w', md);
+	v.files.set('W/unread/T x.md', 'my edits');
+	v.files.delete('W/unread/Gone.md'); // user deleted this note
+	const later = { is_archived: 1, updated_at: '2026-12-05T00:00:00+0000' };
+	const r = await syncEntries([entry({ id: 1, ...later }), entry({ id: 2, title: 'Gone', ...later })], st, synced, v, 'https://w', md);
+	assert.equal(r.moved, 1);
+	assert.equal(v.files.get('W/archived/T x.md'), 'my edits'); // create-once: moved, not rewritten
+	assert.ok(!v.files.has('W/unread/T x.md') && !v.files.has('W/archived/Gone.md'));
+	assert.equal(synced['1'].path, 'W/archived/T x.md');
+	const v2 = memVault(); const s2: Record<string, SyncedRecord> = {};
+	await syncEntries([entry({ id: 3 })], settings({ folder: 'W/{{status}}', moveNotes: false }), s2, v2, 'https://w', md);
+	const r2 = await syncEntries([entry({ id: 3, ...later })], settings({ folder: 'W/{{status}}', moveNotes: false }), s2, v2, 'https://w', md);
+	assert.equal(r2.moved, 0);
+	assert.ok(v2.files.has('W/unread/T x.md'));
 });
 
 test('scope mapping', () => {

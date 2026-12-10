@@ -14,11 +14,12 @@ Written from scratch as a maintained replacement for the archived community plug
 - Option to sync only articles that have annotations.
 - Tag filters: sync only articles with certain tags, and/or skip articles with certain tags (e.g. links you saved for later that aren't for reading).
 - Folder can be a template to sort notes into subfolders, e.g. `Wallabag/{{status}}` (unread/archived), `Wallabag/{{created_year}}` or `Wallabag/{{first_tag}}`. Folders are created if missing.
+- Notes follow their article: with `Wallabag/{{status}}`, archiving an article in Wallabag moves its note from `unread/` to `archived/` on the next sync (needs **Articles: All**; your edits are kept). Links are rewritten if Obsidian's "Always update internal links" is on; otherwise the note moves without a prompt and `[[name]]` links keep working. Turn off with "Move notes when their folder changes".
 - Target folder is created if missing. Token refresh never wipes your saved credentials.
 - Commands for the article of the note you are viewing, without leaving Obsidian: **archive**, **star**, **add tags**, and **delete** it in Wallabag (asks first; your note is kept).
 
 ## Coming from the old Wallabag plugin
-If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived): install Wallabag Sync from Community plugins, enter the same server and API client, and pick **Keep my note** so existing notes are never overwritten. Point it at a new folder first if you want to compare before switching.
+If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived): install Wallabag Sync from Community plugins, enter the same server and API client, and pick **Keep my note** so existing notes are never overwritten. The fork's separate unread and archived folders correspond to the folder `Wallabag/{{status}}`. Point it at a new folder first if you want to compare before switching.
 
 ## Setup
 1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.

@@ -21,6 +21,7 @@ export interface PluginSettings {
 	fileNameTemplate: string;
 	noteTemplateFile: string; // optional path to a template note in the vault
 	tagPrefix: string;
+	moveNotes: boolean;
 	syncOnStartup: boolean;
 	tokens: TokenSet | null;
 	synced: Record<string, SyncedRecord>;
@@ -42,6 +43,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	fileNameTemplate: DEFAULT_FILENAME_TEMPLATE,
 	noteTemplateFile: '',
 	tagPrefix: '',
+	moveNotes: true,
 	syncOnStartup: false,
 	tokens: null,
 	synced: {},
@@ -75,8 +77,11 @@ export class WallabagSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName('Test connection').addButton((b) => b.setButtonText('Test').onClick(() => this.plugin.testConnection()));
 
 		new Setting(containerEl).setName('What to sync').setHeading();
-		new Setting(containerEl).setName('Folder').setDesc('Created if it does not exist. Can use variables to sort notes into subfolders, e.g. Wallabag/{{status}} (unread/archived), Wallabag/{{created_year}} or Wallabag/{{first_tag}}. Existing notes are not moved.')
+		new Setting(containerEl).setName('Folder').setDesc('Created if it does not exist. Can use variables to sort notes into subfolders, e.g. Wallabag/{{status}} (unread/archived), Wallabag/{{created_year}} or Wallabag/{{first_tag}}.')
 			.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); }));
+		new Setting(containerEl).setName('Move notes when their folder changes')
+			.setDesc('Only with variables in the folder. Example: with Wallabag/{{status}}, archiving an article in Wallabag moves its note from unread/ to archived/ on the next sync. Needs Articles = All.')
+			.addToggle((t) => t.setValue(s.moveNotes).onChange(async (v) => { s.moveNotes = v; await save(); }));
 		new Setting(containerEl).setName('Articles').addDropdown((d) => d
 			.addOptions({ all: 'All', unread: 'Unread only', archived: 'Archived only', starred: 'Starred only' })
 			.setValue(s.scope).onChange(async (v) => { s.scope = v as Scope; await save(); }));

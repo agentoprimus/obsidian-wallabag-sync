@@ -91,6 +91,16 @@ export default class WallabagSyncPlugin extends Plugin {
 				if (f instanceof TFile) await vault.process(f, () => text);
 				else await vault.create(path, text);
 			},
+			rename: async (from, to) => {
+				const f = vault.getAbstractFileByPath(normalizePath(from));
+				if (!(f instanceof TFile)) return;
+				// fileManager.renameFile asks "Update links?" per note unless the user chose "Always update internal links";
+				// a background sync must not open dialogs, so otherwise move without rewriting links (the file name is unchanged,
+				// so [[name]] links keep resolving).
+				const cfg = (vault as unknown as { getConfig?: (k: string) => unknown }).getConfig?.('alwaysUpdateLinks');
+				if (cfg === true) await this.app.fileManager.renameFile(f, normalizePath(to));
+				else await vault.rename(f, normalizePath(to));
+			},
 		};
 	}
 
@@ -147,13 +157,13 @@ export default class WallabagSyncPlugin extends Plugin {
 				folder: s.folder, scope: s.scope, sinceDays: s.sinceDays, updateMode: s.updateMode,
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
 				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
-				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix,
+				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
 			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown);
 			await this.saveSettings();
-			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
+			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + `${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.errors.length) new Notice(msg, 8000);
+			if (!quiet || r.created || r.updated || r.moved || r.errors.length) new Notice(msg, 8000);
 		} catch (e) {
 			notice?.hide();
 			const m = e instanceof WallabagError ? e.message : 'unexpected error, see console';
