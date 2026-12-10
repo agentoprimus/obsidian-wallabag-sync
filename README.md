@@ -21,13 +21,27 @@ Written from scratch as a maintained replacement for the archived community plug
 ## Coming from the old Wallabag plugin
 If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived): install Wallabag Sync from Community plugins, enter the same server and API client, and pick **Keep my note** so existing notes are never overwritten. The fork's separate unread and archived folders correspond to the folder `Wallabag/{{status}}`. Point it at a new folder first if you want to compare before switching.
 
+| Fork setting | In Wallabag Sync |
+|---|---|
+| Unread / archived notes folder | Folder `Wallabag/{{status}}`; notes move when you archive in Wallabag |
+| Sync unread / Sync archived | **Articles**: All, Unread only, Archived only, Starred only |
+| Tag to sync | **Only articles with these tags** (several allowed), plus **Skip articles with these tags** |
+| Article note template file | **Note template file** (variables below) |
+| Add article ID in the title | File name template, e.g. `{{title}}-{{id}}` |
+| Tag format: List / CSV / Hashtags | `{{tags_yaml}}` / `{{tag_labels}}` / `{{tags}}` |
+| Link published by | `{{authors_links}}` instead of `{{authors}}` |
+| Convert HTML to markdown: off | `{{content_html}}` instead of `{{content}}` |
+| Sync on startup | **Sync when Obsidian starts** |
+| Archive article after sync | Not built in; the **Archive this article in Wallabag** command archives the open note's article |
+| Export as PDF | Not supported yet; open an issue if you need it |
+
 ## Setup
 1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.
 2. In Obsidian: *Settings → Wallabag Sync*: server URL (e.g. `https://app.wallabag.it`), client ID, client secret, username, password. Click **Test**.
 3. Run the command **Wallabag Sync: Sync articles** or click the ribbon icon.
 
 ## Template variables
-`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
+`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `content_html`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
 
 ## Privacy and network use
 - The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers.

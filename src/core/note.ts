@@ -74,6 +74,7 @@ export function entryVariables(
 		preview_picture: e.preview_picture ?? '',
 		annotations,
 		content: e.content ? htmlToMd(e.content).trim() : '',
+		content_html: e.content ?? '', // fork option 'Convert HTML to markdown: off'
 		synced_date: new Date().toISOString().slice(0, 10),
 	};
 }
