@@ -43,6 +43,7 @@ test('note variables: tag labels not slugs (#53), authors (#47)', () => {
 	assert.equal(v.tag_labels, 'reading list');
 	assert.equal(v.authors_yaml, '["Ann Author"]');
 	assert.equal(v.wallabag_link, 'https://w/view/7');
+	assert.equal(v.content_html, '<p>Hi</p>');
 	assert.equal(noteFileName(v, '{{created_date}} {{title}}'), '2026-12-01 T x.md');
 	assert.match(noteText(v, ''), /title: "T: x"/);
 });
