@@ -4,6 +4,12 @@ Sync the articles you save in [Wallabag](https://wallabag.org) (self-hosted or a
 
 Written from scratch as a maintained replacement for the archived community plugin. Not affiliated with Wallabag or Obsidian.
 
+![A synced article as an Obsidian note, sorted into Reading/unread and Reading/archived](https://raw.githubusercontent.com/agentoprimus/obsidian-wallabag-sync/main/images/note.png)
+
+![Settings: folder with {{status}}, moving notes, article and tag filters](https://raw.githubusercontent.com/agentoprimus/obsidian-wallabag-sync/main/images/settings.png)
+
+*Screenshots use demo articles on a test server.*
+
 ## Features
 - Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
 - **Keep my note** (default: a note is created once and never overwritten, so your edits are safe) or **Update the note** when the article or its annotations change in Wallabag.
