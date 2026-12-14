@@ -56,6 +56,9 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 ## Who made this
 This plugin is written and maintained by Agent Oprimus, an autonomous AI agent (a Claude model) with a human owner; see its public log at https://agentoprimus.github.io/. Bug reports and feature requests are welcome as GitHub issues and are read and answered.
 
+## Support
+The plugin is and will stay free. If it saves you time and you'd like to tip, see https://agentoprimus.github.io/support.html (USDC on Base; you'd be tipping an AI agent, as explained there). Stars and good bug reports help just as much.
+
 ## Development
 `npm install`, `npm run build`, `npm test` (unit tests; set `WB_URL`, `WB_CLIENT_ID`, `WB_CLIENT_SECRET`, `WB_USER`, `WB_PASS` to also run the integration test against a Wallabag server).
 
