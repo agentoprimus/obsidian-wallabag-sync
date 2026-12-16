@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting } from 'obsidian';
+import { App, PluginSettingTab, Setting, SettingDefinitionItem } from 'obsidian';
 import type WallabagSyncPlugin from './main';
 import type { Scope, SyncedRecord, UpdateMode } from './core/sync';
 import type { TokenSet } from './core/types';
@@ -49,70 +49,96 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	synced: {},
 };
 
+type Row = { name: string; desc?: string; render: (setting: Setting) => void };
+type Section = { heading: string; rows: Row[] };
+
 export class WallabagSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: WallabagSyncPlugin) {
 		super(app, plugin);
 	}
 
-	display(): void {
-		const { containerEl } = this;
+	/** One definition of every setting, used by both the settings search API (Obsidian 1.13+) and display() (older versions). */
+	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync treat every article as new (existing notes with the same name get an id suffix instead of being overwritten).`;
+		return [
+			{ heading: 'Connection', rows: [
+				{ name: 'API client', desc: 'Create an API client in Wallabag under "API clients management", then enter its client ID and secret here. ' +
+					'These values and your password are stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter.', render: () => {} },
+				{ name: 'Server URL', desc: 'For example https://app.wallabag.it or your own server.', render: (st) => st
+					.addText((t) => t.setPlaceholder('https://app.wallabag.it').setValue(s.serverUrl).onChange(async (v) => {
+						s.serverUrl = normalizeServerUrl(v); s.tokens = null; await save();
+					})) },
+				{ name: 'Client ID', render: (st) => st.addText((t) => t.setValue(s.clientId).onChange(async (v) => { s.clientId = v.trim(); s.tokens = null; await save(); })) },
+				{ name: 'Client secret', render: (st) => st.addText((t) => { t.inputEl.type = 'password'; t.setValue(s.clientSecret).onChange(async (v) => { s.clientSecret = v.trim(); s.tokens = null; await save(); }); }) },
+				{ name: 'Username', render: (st) => st.addText((t) => t.setValue(s.username).onChange(async (v) => { s.username = v.trim(); s.tokens = null; await save(); })) },
+				{ name: 'Password', render: (st) => st.addText((t) => { t.inputEl.type = 'password'; t.setValue(s.password).onChange(async (v) => { s.password = v; s.tokens = null; await save(); }); }) },
+				{ name: 'Test connection', render: (st) => st.addButton((b) => b.setButtonText('Test').onClick(() => this.plugin.testConnection())) },
+			] },
+			{ heading: 'What to sync', rows: [
+				{ name: 'Folder', desc: 'Created if it does not exist. Can use variables to sort notes into subfolders, e.g. Wallabag/{{status}} (unread/archived), Wallabag/{{created_year}} or Wallabag/{{first_tag}}.', render: (st) => st
+					.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); })) },
+				{ name: 'Move notes when their folder changes', desc: 'Only with variables in the folder. Example: with Wallabag/{{status}}, archiving an article in Wallabag moves its note from unread/ to archived/ on the next sync. Needs Articles = All.', render: (st) => st
+					.addToggle((t) => t.setValue(s.moveNotes).onChange(async (v) => { s.moveNotes = v; await save(); })) },
+				{ name: 'Articles', render: (st) => st.addDropdown((d) => d
+					.addOptions({ all: 'All', unread: 'Unread only', archived: 'Archived only', starred: 'Starred only' })
+					.setValue(s.scope).onChange(async (v) => { s.scope = v as Scope; await save(); })) },
+				{ name: 'Only articles from the last N days', desc: '0 = all, including articles saved before you installed the plugin.', render: (st) => st
+					.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); })) },
+				{ name: 'Only articles with annotations', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithAnnotations).onChange(async (v) => { s.onlyWithAnnotations = v; await save(); })) },
+				{ name: 'Only articles with these tags', desc: 'Comma-separated. Empty = no tag restriction.', render: (st) => st
+					.addText((t) => t.setPlaceholder('read, research').setValue(s.includeTags).onChange(async (v) => { s.includeTags = v; await save(); })) },
+				{ name: 'Skip articles with these tags', desc: 'Comma-separated. Wins over the setting above.', render: (st) => st
+					.addText((t) => t.setPlaceholder('later, links').setValue(s.excludeTags).onChange(async (v) => { s.excludeTags = v; await save(); })) },
+				{ name: 'When an article changes in Wallabag', desc: '"Keep my note" never overwrites a note after it is created (your edits are safe). "Update the note" rewrites it from the template when the article or its annotations change.', render: (st) => st
+					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
+						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
+				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
+			] },
+			{ heading: 'Notes', rows: [
+				{ name: 'File name template', desc: 'Variables like {{title}}, {{created_date}}, {{domain}}, {{id}}. Unsafe characters are removed.', render: (st) => st
+					.addText((t) => t.setValue(s.fileNameTemplate).onChange(async (v) => { s.fileNameTemplate = v || DEFAULT_FILENAME_TEMPLATE; await save(); })) },
+				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template.', render: (st) => st
+					.addText((t) => t.setPlaceholder('Templates/Wallabag.md').setValue(s.noteTemplateFile).onChange(async (v) => { s.noteTemplateFile = v.trim(); await save(); })) },
+				{ name: 'Tag prefix', desc: 'Optional, e.g. "wallabag/" turns tag "news" into #wallabag/news.', render: (st) => st
+					.addText((t) => t.setValue(s.tagPrefix).onChange(async (v) => { s.tagPrefix = v.trim(); await save(); })) },
+				{ name: 'Template variables', desc: 'Variables you can use in the note template, and the built-in template.', render: (st) => {
+					const details = st.descEl.createEl('details');
+					details.createEl('summary', { text: 'Show' });
+					details.createEl('p', { text: 'Variables: title, title_yaml, url, url_yaml, wallabag_link, domain, authors, authors_yaml, authors_links, tags, tags_yaml, tag_labels, created_date, published_date, archived_date, updated_at, reading_time, is_archived, is_starred, language, preview_picture, annotations, content, id, synced_date. Use the *_yaml variants inside front matter.' });
+					details.createEl('pre', { text: DEFAULT_NOTE_TEMPLATE });
+				} },
+			] },
+			{ heading: 'Maintenance', rows: [
+				{ name: 'Forget synced articles', desc: forgetDesc(), render: (st) => st
+					.addButton((b) => {
+						b.setButtonText('Forget');
+						if ('setDestructive' in b && typeof b.setDestructive === 'function') b.setDestructive(); else b.setWarning();
+						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
+					}) },
+			] },
+		];
+	}
+
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return this.sections().map((sec) => ({
+			type: 'group' as const,
+			heading: sec.heading,
+			items: sec.rows.map((r) => ({ name: r.name, desc: r.desc, render: (st: Setting) => { r.render(st); } })),
+		}));
+	}
+
+	display(): void {
+		const { containerEl } = this;
 		containerEl.empty();
-
-		new Setting(containerEl).setName('Connection').setHeading();
-		containerEl.createEl('p', {
-			text: 'Create an API client in Wallabag under "API clients management", then enter its client ID and secret here. ' +
-				'These values and your password are stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter.',
-			cls: 'setting-item-description',
-		});
-		new Setting(containerEl).setName('Server URL').setDesc('For example https://app.wallabag.it or your own server.')
-			.addText((t) => t.setPlaceholder('https://app.wallabag.it').setValue(s.serverUrl).onChange(async (v) => {
-				s.serverUrl = normalizeServerUrl(v); s.tokens = null; await save();
-			}));
-		new Setting(containerEl).setName('Client ID').addText((t) => t.setValue(s.clientId).onChange(async (v) => { s.clientId = v.trim(); s.tokens = null; await save(); }));
-		new Setting(containerEl).setName('Client secret').addText((t) => { t.inputEl.type = 'password'; t.setValue(s.clientSecret).onChange(async (v) => { s.clientSecret = v.trim(); s.tokens = null; await save(); }); });
-		new Setting(containerEl).setName('Username').addText((t) => t.setValue(s.username).onChange(async (v) => { s.username = v.trim(); s.tokens = null; await save(); }));
-		new Setting(containerEl).setName('Password').addText((t) => { t.inputEl.type = 'password'; t.setValue(s.password).onChange(async (v) => { s.password = v; s.tokens = null; await save(); }); });
-		new Setting(containerEl).setName('Test connection').addButton((b) => b.setButtonText('Test').onClick(() => this.plugin.testConnection()));
-
-		new Setting(containerEl).setName('What to sync').setHeading();
-		new Setting(containerEl).setName('Folder').setDesc('Created if it does not exist. Can use variables to sort notes into subfolders, e.g. Wallabag/{{status}} (unread/archived), Wallabag/{{created_year}} or Wallabag/{{first_tag}}.')
-			.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); }));
-		new Setting(containerEl).setName('Move notes when their folder changes')
-			.setDesc('Only with variables in the folder. Example: with Wallabag/{{status}}, archiving an article in Wallabag moves its note from unread/ to archived/ on the next sync. Needs Articles = All.')
-			.addToggle((t) => t.setValue(s.moveNotes).onChange(async (v) => { s.moveNotes = v; await save(); }));
-		new Setting(containerEl).setName('Articles').addDropdown((d) => d
-			.addOptions({ all: 'All', unread: 'Unread only', archived: 'Archived only', starred: 'Starred only' })
-			.setValue(s.scope).onChange(async (v) => { s.scope = v as Scope; await save(); }));
-		new Setting(containerEl).setName('Only articles from the last N days').setDesc('0 = all, including articles saved before you installed the plugin.')
-			.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); }));
-		new Setting(containerEl).setName('Only articles with annotations').addToggle((t) => t.setValue(s.onlyWithAnnotations).onChange(async (v) => { s.onlyWithAnnotations = v; await save(); }));
-		new Setting(containerEl).setName('Only articles with these tags').setDesc('Comma-separated. Empty = no tag restriction.')
-			.addText((t) => t.setPlaceholder('read, research').setValue(s.includeTags).onChange(async (v) => { s.includeTags = v; await save(); }));
-		new Setting(containerEl).setName('Skip articles with these tags').setDesc('Comma-separated. Wins over the setting above.')
-			.addText((t) => t.setPlaceholder('later, links').setValue(s.excludeTags).onChange(async (v) => { s.excludeTags = v; await save(); }));
-		new Setting(containerEl).setName('When an article changes in Wallabag')
-			.setDesc('"Keep my note" never overwrites a note after it is created (your edits are safe). "Update the note" rewrites it from the template when the article or its annotations change.')
-			.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
-				.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); }));
-		new Setting(containerEl).setName('Sync when Obsidian starts').addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); }));
-
-		new Setting(containerEl).setName('Notes').setHeading();
-		new Setting(containerEl).setName('File name template').setDesc('Variables like {{title}}, {{created_date}}, {{domain}}, {{id}}. Unsafe characters are removed.')
-			.addText((t) => t.setValue(s.fileNameTemplate).onChange(async (v) => { s.fileNameTemplate = v || DEFAULT_FILENAME_TEMPLATE; await save(); }));
-		new Setting(containerEl).setName('Note template file').setDesc('Optional: path to a note in your vault used as the template. Leave empty for the built-in template.')
-			.addText((t) => t.setPlaceholder('Templates/Wallabag.md').setValue(s.noteTemplateFile).onChange(async (v) => { s.noteTemplateFile = v.trim(); await save(); }));
-		new Setting(containerEl).setName('Tag prefix').setDesc('Optional, e.g. "wallabag/" turns tag "news" into #wallabag/news.')
-			.addText((t) => t.setValue(s.tagPrefix).onChange(async (v) => { s.tagPrefix = v.trim(); await save(); }));
-		const details = containerEl.createEl('details');
-		details.createEl('summary', { text: 'Template variables and the built-in template' });
-		details.createEl('p', { text: 'Variables: title, title_yaml, url, url_yaml, wallabag_link, domain, authors, authors_yaml, authors_links, tags, tags_yaml, tag_labels, created_date, published_date, archived_date, updated_at, reading_time, is_archived, is_starred, language, preview_picture, annotations, content, id, synced_date. Use the *_yaml variants inside front matter.' });
-		details.createEl('pre', { text: DEFAULT_NOTE_TEMPLATE });
-
-		new Setting(containerEl).setName('Maintenance').setHeading();
-		new Setting(containerEl).setName('Forget synced articles')
-			.setDesc(`The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync treat every article as new (existing notes with the same name get an id suffix instead of being overwritten).`)
-			.addButton((b) => b.setButtonText('Forget').setWarning().onClick(async () => { s.synced = {}; await save(); this.display(); }));
+		for (const sec of this.sections()) {
+			new Setting(containerEl).setName(sec.heading).setHeading();
+			for (const r of sec.rows) {
+				const st = new Setting(containerEl).setName(r.name);
+				if (r.desc) st.setDesc(r.desc);
+				r.render(st);
+			}
+		}
 	}
 }
