@@ -49,7 +49,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	synced: {},
 };
 
-type Row = { name: string; desc?: string; render: (setting: Setting) => void };
+// render may return the Setting (chainable); its return value is ignored.
+type Row = { name: string; desc?: string; render: (setting: Setting) => unknown };
 type Section = { heading: string; rows: Row[] };
 
 export class WallabagSettingTab extends PluginSettingTab {
