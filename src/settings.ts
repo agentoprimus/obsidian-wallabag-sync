@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, SettingDefinitionItem } from 'obsidian';
+import { App, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion } from 'obsidian';
 import type WallabagSyncPlugin from './main';
 import type { Scope, SyncedRecord, UpdateMode } from './core/sync';
 import type { TokenSet } from './core/types';
@@ -114,7 +114,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'Forget synced articles', desc: forgetDesc(), render: (st) => st
 					.addButton((b) => {
 						b.setButtonText('Forget');
-						if ('setDestructive' in b && typeof b.setDestructive === 'function') b.setDestructive(); else b.setWarning();
+						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
 						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
