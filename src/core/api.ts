@@ -124,6 +124,18 @@ export class WallabagClient {
 		return out;
 	}
 
+	/** Wallabag's PDF export of one entry (the old plugin's "Export as PDF"). */
+	async exportPdf(id: number): Promise<ArrayBuffer> {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const token = await this.validToken();
+			const res = await this.http({ url: `${this.creds.serverUrl}/api/entries/${id}/export.pdf`, method: 'GET', headers: { Authorization: 'Bearer ' + token } });
+			if (res.status === 401 && attempt === 0) { this.tokens = null; continue; }
+			if (res.status !== 200 || !res.arrayBuffer) throw new WallabagError(`Wallabag returned HTTP ${res.status} for the PDF of #${id}`, res.status);
+			return res.arrayBuffer;
+		}
+		throw new WallabagError(`Wallabag refused the PDF of #${id}`, 401);
+	}
+
 	/** Archive / star an entry in Wallabag (old plugin issue #61). Returns the updated entry. */
 	async updateEntry(id: number, changes: { archive?: 0 | 1; starred?: 0 | 1 }): Promise<WallabagEntry> {
 		const body: Record<string, string> = {};

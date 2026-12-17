@@ -52,7 +52,7 @@ export default class WallabagSyncPlugin extends Plugin {
 		});
 		let json: unknown = null;
 		try { json = res.json; } catch { /* non-JSON error page */ }
-		return { status: res.status, json };
+		return { status: res.status, json, arrayBuffer: res.arrayBuffer };
 	};
 
 	private client(): WallabagClient {
@@ -85,6 +85,12 @@ export default class WallabagSyncPlugin extends Plugin {
 				}
 			},
 			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
+			writeBinary: async (p, data) => {
+				const path = normalizePath(p);
+				const f = vault.getAbstractFileByPath(path);
+				if (f instanceof TFile) await vault.modifyBinary(f, data);
+				else await vault.createBinary(path, data);
+			},
 			write: async (p, text) => {
 				const path = normalizePath(p);
 				const f = vault.getAbstractFileByPath(path);
@@ -158,9 +164,10 @@ export default class WallabagSyncPlugin extends Plugin {
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
 				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
 				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
-			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown);
+				exportPdf: s.exportPdf, pdfFolder: s.pdfFolder,
+			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => this.client().exportPdf(id));
 			await this.saveSettings();
-			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + `${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
+			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
 			if (!quiet || r.created || r.updated || r.moved || r.errors.length) new Notice(msg, 8000);

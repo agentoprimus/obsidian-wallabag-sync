@@ -18,6 +18,8 @@ export interface SyncSettings {
 	noteTemplate: string;
 	tagPrefix: string;
 	moveNotes?: boolean; // templated folder: move an existing note when its folder changes (e.g. unread -> archived)
+	exportPdf?: boolean; // save Wallabag's PDF export next to each new note (old plugin's "Export as PDF")
+	pdfFolder?: string; // where PDFs go; empty = the note's folder
 }
 
 /** What the plugin remembers per synced entry (kept in plugin data, so it travels with Obsidian Sync). */
@@ -31,6 +33,7 @@ export interface VaultPort {
 	exists(path: string): Promise<boolean>;
 	write(path: string, text: string): Promise<void>; // create or overwrite
 	rename(from: string, to: string): Promise<void>; // move a note (keeps links up to date in Obsidian)
+	writeBinary?(path: string, data: ArrayBuffer): Promise<void>; // create or overwrite a binary file (PDF export)
 }
 
 export interface SyncResult {
@@ -38,6 +41,7 @@ export interface SyncResult {
 	updated: number;
 	skipped: number;
 	moved: number;
+	pdfs?: number;
 	errors: string[];
 }
 
@@ -82,9 +86,10 @@ export async function syncEntries(
 	synced: Record<string, SyncedRecord>,
 	vault: VaultPort,
 	serverUrl: string,
-	htmlToMd: HtmlToMarkdown
+	htmlToMd: HtmlToMarkdown,
+	fetchPdf?: (id: number) => Promise<ArrayBuffer>
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, pdfs: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
 	if (!templated) await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
 	for (const e of entries) {
@@ -119,6 +124,25 @@ export async function syncEntries(
 			if (!prev && (await vault.exists(path))) {
 				// different article with the same title: add the id instead of overwriting someone's note
 				path = path.replace(/\.md$/, ` (${e.id}).md`);
+			}
+			vars.pdf_link = '';
+			vars.pdf_path = '';
+			if (settings.exportPdf && fetchPdf && vault.writeBinary) {
+				const name = path.split('/').pop() as string;
+				const pdfDir = settings.pdfFolder?.trim() || path.slice(0, path.length - name.length);
+				const pdfPath = joinPath(pdfDir, name.replace(/\.md$/, '.pdf'));
+				try {
+					if (!(await vault.exists(pdfPath))) {
+						if (settings.pdfFolder?.trim()) await vault.ensureFolder(pdfDir);
+						await vault.writeBinary(pdfPath, await fetchPdf(e.id));
+						r.pdfs = (r.pdfs ?? 0) + 1;
+					}
+					vars.pdf_link = `[[${pdfPath}]]`;
+					vars.pdf_path = pdfPath;
+				} catch (err) {
+					// the note is still written; the PDF is retried when the note is next rewritten
+					r.errors.push(`#${e.id} ${e.title}: PDF: ${(err as Error).message}`);
+				}
 			}
 			await vault.write(path, noteText(vars, settings.noteTemplate));
 			synced[key] = { path, updatedAt: e.updated_at };

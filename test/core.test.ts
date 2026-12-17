@@ -81,6 +81,31 @@ test('sync: same title for two articles does not overwrite', async () => {
 	assert.ok(v.files.has('Wallabag/T x.md') && v.files.has('Wallabag/T x (8).md'));
 });
 
+test('PDF export: saved next to the note or in a PDF folder, {{pdf_link}} in the note, failure keeps the note (old plugin "Export as PDF")', async () => {
+	const bins = new Map<string, ArrayBuffer>();
+	const v = { ...memVault(), writeBinary: async (p: string, d: ArrayBuffer) => { bins.set(p, d); } };
+	v.exists = async (p: string) => v.files.has(p) || bins.has(p);
+	const pdf = new Uint8Array([37, 80, 68, 70]).buffer; // "%PDF"
+	const calls: number[] = [];
+	const fetchPdf = async (id: number) => { calls.push(id); if (id === 9) throw new Error('HTTP 500'); return pdf; };
+	const tpl = 'target: {{pdf_link}}\npath: {{pdf_path}}';
+	let r = await syncEntries([entry()], settings({ exportPdf: true, noteTemplate: tpl }), {}, v, 'https://w', md, fetchPdf);
+	assert.equal(r.pdfs, 1);
+	assert.ok(bins.has('Wallabag/T x.pdf'));
+	assert.match(v.files.get('Wallabag/T x.md') ?? '', /target: \[\[Wallabag\/T x\.pdf\]\]\npath: Wallabag\/T x\.pdf/);
+	r = await syncEntries([entry({ id: 8, title: 'Other' })], settings({ exportPdf: true, pdfFolder: 'Wallabag/PDF', noteTemplate: tpl }), {}, v, 'https://w', md, fetchPdf);
+	assert.ok(bins.has('Wallabag/PDF/Other.pdf') && v.folders.has('Wallabag/PDF'));
+	r = await syncEntries([entry({ id: 9, title: 'Broken' })], settings({ exportPdf: true, noteTemplate: tpl }), {}, v, 'https://w', md, fetchPdf);
+	assert.equal(r.created, 1); // note still written
+	assert.match(r.errors[0] ?? '', /PDF: HTTP 500/);
+	assert.match(v.files.get('Wallabag/Broken.md') ?? '', /target: \npath: $/);
+	// off by default: no download, variables empty
+	const before = calls.length;
+	await syncEntries([entry({ id: 10, title: 'Plain' })], settings({ noteTemplate: tpl }), {}, v, 'https://w', md, fetchPdf);
+	assert.equal(calls.length, before);
+	assert.match(v.files.get('Wallabag/Plain.md') ?? '', /target: \npath: $/);
+});
+
 test('sync: only with annotations (#59)', async () => {
 	const v = memVault();
 	const r = await syncEntries([entry(), entry({ id: 9, annotations: [{ id: 1, text: 'n', quote: 'q', created_at: '', updated_at: '' }] })], settings({ onlyWithAnnotations: true }), {}, v, 'https://w', md);

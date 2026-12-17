@@ -59,5 +59,6 @@ export interface HttpRequest {
 export interface HttpResponse {
 	status: number;
 	json: unknown;
+	arrayBuffer?: ArrayBuffer; // raw body, for binary downloads (PDF export)
 }
 export type HttpFn = (req: HttpRequest) => Promise<HttpResponse>;

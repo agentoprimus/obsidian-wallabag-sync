@@ -22,6 +22,8 @@ export interface PluginSettings {
 	noteTemplateFile: string; // optional path to a template note in the vault
 	tagPrefix: string;
 	moveNotes: boolean;
+	exportPdf: boolean;
+	pdfFolder: string;
 	syncOnStartup: boolean;
 	tokens: TokenSet | null;
 	synced: Record<string, SyncedRecord>;
@@ -44,6 +46,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	noteTemplateFile: '',
 	tagPrefix: '',
 	moveNotes: true,
+	exportPdf: false,
+	pdfFolder: '',
 	syncOnStartup: false,
 	tokens: null,
 	synced: {},
@@ -95,6 +99,10 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'When an article changes in Wallabag', desc: '"Keep my note" never overwrites a note after it is created (your edits are safe). "Update the note" rewrites it from the template when the article or its annotations change.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
+				{ name: 'Save a PDF of each article', desc: 'Downloads Wallabag\'s PDF export for each new note. Link it from your note template with {{pdf_link}}, e.g. "annotation-target: {{pdf_link}}" for the Annotator plugin.', render: (st) => st
+					.addToggle((t) => t.setValue(s.exportPdf).onChange(async (v) => { s.exportPdf = v; await save(); })) },
+				{ name: 'PDF folder', desc: 'Empty = next to the note. Example: Wallabag/PDF.', render: (st) => st
+					.addText((t) => t.setPlaceholder('next to the note').setValue(s.pdfFolder).onChange(async (v) => { s.pdfFolder = v.trim(); await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
 			] },
 			{ heading: 'Notes', rows: [
@@ -107,7 +115,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'Template variables', desc: 'Variables you can use in the note template, and the built-in template.', render: (st) => {
 					const details = st.descEl.createEl('details');
 					details.createEl('summary', { text: 'Show' });
-					details.createEl('p', { text: 'Variables: title, title_yaml, url, url_yaml, wallabag_link, domain, authors, authors_yaml, authors_links, tags, tags_yaml, tag_labels, created_date, published_date, archived_date, updated_at, reading_time, is_archived, is_starred, language, preview_picture, annotations, content, id, synced_date. Use the *_yaml variants inside front matter.' });
+					details.createEl('p', { text: 'Variables: title, title_yaml, url, url_yaml, wallabag_link, domain, authors, authors_yaml, authors_links, tags, tags_yaml, tag_labels, created_date, published_date, archived_date, updated_at, reading_time, is_archived, is_starred, language, preview_picture, annotations, content, id, synced_date, pdf_link, pdf_path. Use the *_yaml variants inside front matter.' });
 					details.createEl('pre', { text: DEFAULT_NOTE_TEMPLATE });
 				} },
 			] },

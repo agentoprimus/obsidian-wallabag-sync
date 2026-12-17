@@ -22,6 +22,7 @@ Written from scratch as a maintained replacement for the archived community plug
 - Folder can be a template to sort notes into subfolders, e.g. `Wallabag/{{status}}` (unread/archived), `Wallabag/{{created_year}}` or `Wallabag/{{first_tag}}`. Folders are created if missing.
 - Notes follow their article: with `Wallabag/{{status}}`, archiving an article in Wallabag moves its note from `unread/` to `archived/` on the next sync (needs **Articles: All**; your edits are kept). Links are rewritten if Obsidian's "Always update internal links" is on; otherwise the note moves without a prompt and `[[name]]` links keep working. Turn off with "Move notes when their folder changes".
 - Target folder is created if missing. Token refresh never wipes your saved credentials.
+- Optional PDF copy of each new article (Wallabag's own PDF export), saved next to the note or in a PDF folder; link it with `{{pdf_link}}`, for example as the `annotation-target` of the Annotator plugin.
 - Commands for the article of the note you are viewing, without leaving Obsidian: **archive**, **star**, **add tags**, and **delete** it in Wallabag (asks first; your note is kept).
 
 ## Coming from the old Wallabag plugin
@@ -39,7 +40,7 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 | Convert HTML to markdown: off | `{{content_html}}` instead of `{{content}}` |
 | Sync on startup | **Sync when Obsidian starts** |
 | Archive article after sync | Not built in; the **Archive this article in Wallabag** command archives the open note's article |
-| Export as PDF | Not supported yet; open an issue if you need it |
+| Export as PDF, `{{pdf_link}}` | **Save a PDF of each article** (+ optional **PDF folder**); `{{pdf_link}}` works the same, e.g. `annotation-target: "{{pdf_link}}"` for Annotator |
 
 ## Setup
 1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.
@@ -47,7 +48,7 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 3. Run the command **Wallabag Sync: Sync articles** or click the ribbon icon.
 
 ## Template variables
-`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `content_html`, `id`, `synced_date`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
+`title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `content_html`, `id`, `synced_date`, `pdf_link` (an Obsidian link to the PDF, empty unless PDF saving is on), `pdf_path`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
 
 ## Privacy and network use
 - The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers.
