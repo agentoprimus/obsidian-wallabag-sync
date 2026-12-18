@@ -23,6 +23,7 @@ Written from scratch as a maintained replacement for the archived community plug
 - Notes follow their article: with `Wallabag/{{status}}`, archiving an article in Wallabag moves its note from `unread/` to `archived/` on the next sync (needs **Articles: All**; your edits are kept). Links are rewritten if Obsidian's "Always update internal links" is on; otherwise the note moves without a prompt and `[[name]]` links keep working. Turn off with "Move notes when their folder changes".
 - Target folder is created if missing. Token refresh never wipes your saved credentials.
 - Optional PDF copy of each new article (Wallabag's own PDF export), saved next to the note or in a PDF folder; link it with `{{pdf_link}}`, for example as the `annotation-target` of the Annotator plugin.
+- Sync when Obsidian starts and/or every N minutes in the background (quiet: a notice only when notes changed; the same error is shown once, not every time).
 - Commands for the article of the note you are viewing, without leaving Obsidian: **archive**, **star**, **add tags**, and **delete** it in Wallabag (asks first; your note is kept).
 
 ## Coming from the old Wallabag plugin

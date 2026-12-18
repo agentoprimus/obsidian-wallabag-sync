@@ -25,6 +25,7 @@ export interface PluginSettings {
 	exportPdf: boolean;
 	pdfFolder: string;
 	syncOnStartup: boolean;
+	autoSyncMinutes: number; // 0 = off
 	tokens: TokenSet | null;
 	synced: Record<string, SyncedRecord>;
 }
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	exportPdf: false,
 	pdfFolder: '',
 	syncOnStartup: false,
+	autoSyncMinutes: 0,
 	tokens: null,
 	synced: {},
 };
@@ -104,6 +106,13 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'PDF folder', desc: 'Empty = next to the note. Example: Wallabag/PDF.', render: (st) => st
 					.addText((t) => t.setPlaceholder('next to the note').setValue(s.pdfFolder).onChange(async (v) => { s.pdfFolder = v.trim(); await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
+				{ name: 'Sync every N minutes', desc: 'Syncs in the background while Obsidian is open. 0 = off, minimum 5. A notice appears only when notes were added or changed.', render: (st) => st
+					.addText((t) => t.setPlaceholder('0').setValue(String(s.autoSyncMinutes)).onChange(async (v) => {
+						const n = Math.max(0, parseInt(v) || 0);
+						s.autoSyncMinutes = n > 0 && n < 5 ? 5 : n;
+						await save();
+						this.plugin.scheduleAutoSync();
+					})) },
 			] },
 			{ heading: 'Notes', rows: [
 				{ name: 'File name template', desc: 'Variables like {{title}}, {{created_date}}, {{domain}}, {{id}}. Unsafe characters are removed.', render: (st) => st

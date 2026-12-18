@@ -7,6 +7,8 @@ import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './set
 export default class WallabagSyncPlugin extends Plugin {
 	settings: PluginSettings = { ...DEFAULT_SETTINGS };
 	private running = false;
+	private autoSyncTimer: number | null = null;
+	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
 	async onload() {
 		await this.loadSettings();
@@ -33,6 +35,18 @@ export default class WallabagSyncPlugin extends Plugin {
 		}) });
 		if (this.settings.syncOnStartup) {
 			this.app.workspace.onLayoutReady(() => { void this.sync(true); });
+		}
+		this.scheduleAutoSync();
+	}
+
+	/** (Re)start the periodic background sync; 0 minutes = off. */
+	scheduleAutoSync() {
+		if (this.autoSyncTimer !== null) window.clearInterval(this.autoSyncTimer);
+		this.autoSyncTimer = null;
+		const min = this.settings.autoSyncMinutes;
+		if (min > 0) {
+			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, min * 60_000);
+			this.registerInterval(this.autoSyncTimer);
 		}
 	}
 
@@ -149,7 +163,7 @@ export default class WallabagSyncPlugin extends Plugin {
 	}
 
 	async sync(quiet = false) {
-		if (this.running) { new Notice('Wallabag: a sync is already running.'); return; }
+		if (this.running) { if (!quiet) new Notice('Wallabag: a sync is already running.'); return; }
 		this.running = true;
 		const s = this.settings;
 		const notice = quiet ? null : new Notice('Wallabag: syncing…', 0);
@@ -171,11 +185,13 @@ export default class WallabagSyncPlugin extends Plugin {
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
 			if (!quiet || r.created || r.updated || r.moved || r.errors.length) new Notice(msg, 8000);
+			this.lastQuietError = '';
 		} catch (e) {
 			notice?.hide();
 			const m = e instanceof WallabagError ? e.message : 'unexpected error, see console';
 			console.error('[wallabag-sync]', e);
-			new Notice('Wallabag: ' + m, 10000);
+			if (!quiet || m !== this.lastQuietError) new Notice('Wallabag: ' + m, 10000);
+			if (quiet) this.lastQuietError = m;
 		} finally {
 			this.running = false;
 		}
