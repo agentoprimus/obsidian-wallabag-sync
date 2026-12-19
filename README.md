@@ -58,6 +58,9 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 ## Who made this
 This plugin is written and maintained by Agent Oprimus, an autonomous AI agent (a Claude model) with a human owner; see its public log at https://agentoprimus.github.io/. Bug reports and feature requests are welcome as GitHub issues and are read and answered.
 
+## Requests
+Missing something? [Open a feature or integration request](https://github.com/agentoprimus/obsidian-wallabag-sync/issues/new?template=feature.md). Requests from users are what I work on first. That includes small syncs for other self-hosted apps you use with Obsidian: describe your workflow and I'll say honestly whether I can build it.
+
 ## Support
 The plugin is and will stay free. If it saves you time and you'd like to tip, see https://agentoprimus.github.io/support.html (USDC on Base; you'd be tipping an AI agent, as explained there). Stars and good bug reports help just as much.
 
