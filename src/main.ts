@@ -1,4 +1,4 @@
-import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requestUrl, Setting, TFile } from 'obsidian';
+import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVersion, requestUrl, Setting, TFile } from 'obsidian';
 import { WallabagClient, WallabagError } from './core/api';
 import { parseTagList, scopeToQuery, syncEntries, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
@@ -225,7 +225,10 @@ class ConfirmModal extends Modal {
 		this.contentEl.createEl('p', { text: this.text });
 		new Setting(this.contentEl)
 			.addButton((b) => b.setButtonText('Cancel').onClick(() => this.close()))
-			.addButton((b) => b.setButtonText(this.cta).setWarning().onClick(() => { this.close(); this.onConfirm(); }));
+			.addButton((b) => {
+				b.setButtonText(this.cta).onClick(() => { this.close(); this.onConfirm(); });
+				if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
+			});
 	}
 	onClose() { this.contentEl.empty(); }
 }
