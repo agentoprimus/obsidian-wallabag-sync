@@ -157,6 +157,31 @@ test('move notes: archiving moves unread/ -> archived/, keeps edits, respects de
 	assert.ok(v2.files.has('W/unread/T x.md'));
 });
 
+test('interrupted sync: progress is saved every 25 notes and the next sync makes no duplicates', async () => {
+	const v = memVault(); const items = Array.from({ length: 60 }, (_, i) => entry({ id: i + 1, title: 'Post ' + i }));
+	const port = { ...v, read: async (p: string) => v.files.get(p) ?? '' };
+	let writes = 0; let saves = 0;
+	const dying = { ...port, write: (p: string, t: string) => (++writes > 40 ? new Promise<void>(() => {}) : port.write(p, t)) };
+	void syncEntries(items, settings(), {}, dying, 'https://w', md, undefined, async () => { saves++; });
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(v.files.size, 40);
+	assert.equal(saves, 1);
+	v.files.set('Wallabag/Post 0.md', (v.files.get('Wallabag/Post 0.md') ?? '') + '\nmy edit');
+	const rec: Record<string, SyncedRecord> = {}; // worst case: no records at all
+	const r = await syncEntries(items, settings(), rec, port, 'https://w', md);
+	assert.deepEqual([r.created, r.skipped, v.files.size, Object.keys(rec).length], [20, 40, 60, 60]);
+	assert.match(v.files.get('Wallabag/Post 0.md') ?? '', /my edit$/);
+});
+
+test('files that are not this article\'s note are never overwritten', async () => {
+	const v = memVault(); const port = { ...v, read: async (p: string) => v.files.get(p) ?? '' };
+	v.files.set('Wallabag/Post.md', 'mine\nwallabag_id: 8'); // id outside front matter does not count
+	v.files.set('Wallabag/Post (8).md', 'also mine');
+	await syncEntries([entry({ id: 8, title: 'Post' })], settings({ updateMode: 'update' }), {}, port, 'https://w', md);
+	assert.equal(v.files.get('Wallabag/Post (8).md'), 'also mine');
+	assert.equal(v.files.size, 3);
+});
+
 test('scope mapping', () => {
 	assert.deepEqual(scopeToQuery('unread'), { archive: 0 });
 	assert.deepEqual(scopeToQuery('starred'), { starred: 1 });

@@ -13,6 +13,7 @@ Written from scratch as a maintained replacement for the archived community plug
 ## Features
 - Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
 - **Keep my note** (default: a note is created once and never overwritten, so your edits are safe) or **Update the note** when the article or its annotations change in Wallabag.
+- Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `wallabag_id` in their properties (keep that line if you use your own template).
 - Note template from a file in your vault, with front-matter-safe variables (titles with `:` `"` `?` don't break properties).
 - File-name template, e.g. `{{created_date}} {{title}}`; unsafe characters are removed; two articles with the same title never overwrite each other.
 - Tag labels (not slugs), optional tag prefix like `wallabag/`.

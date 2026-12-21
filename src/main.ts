@@ -105,6 +105,10 @@ export default class WallabagSyncPlugin extends Plugin {
 				if (f instanceof TFile) await vault.modifyBinary(f, data);
 				else await vault.createBinary(path, data);
 			},
+			read: async (p) => {
+				const f = vault.getAbstractFileByPath(normalizePath(p));
+				return f instanceof TFile ? vault.cachedRead(f) : '';
+			},
 			write: async (p, text) => {
 				const path = normalizePath(p);
 				const f = vault.getAbstractFileByPath(path);
@@ -162,9 +166,19 @@ export default class WallabagSyncPlugin extends Plugin {
 		return true;
 	}
 
+	/** Save progress during a long sync, at most every 30 s: Obsidian empties data.json before rewriting it, so if the app is
+	 * killed at that moment the settings are lost. Frequent saves would make that likely. */
+	private lastCheckpoint = 0;
+	private async checkpoint() {
+		if (Date.now() - this.lastCheckpoint < 30000) return;
+		this.lastCheckpoint = Date.now();
+		await this.saveSettings();
+	}
+
 	async sync(quiet = false) {
 		if (this.running) { if (!quiet) new Notice('Wallabag: a sync is already running.'); return; }
 		this.running = true;
+		this.lastCheckpoint = Date.now();
 		const s = this.settings;
 		const notice = quiet ? null : new Notice('Wallabag: syncing…', 0);
 		try {
@@ -179,7 +193,7 @@ export default class WallabagSyncPlugin extends Plugin {
 				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
 				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
 				exportPdf: s.exportPdf, pdfFolder: s.pdfFolder,
-			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => this.client().exportPdf(id));
+			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => this.client().exportPdf(id), () => this.checkpoint());
 			await this.saveSettings();
 			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));

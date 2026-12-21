@@ -32,6 +32,7 @@ export interface VaultPort {
 	ensureFolder(path: string): Promise<void>;
 	exists(path: string): Promise<boolean>;
 	write(path: string, text: string): Promise<void>; // create or overwrite
+	read?(path: string): Promise<string>; // to recognise a note this plugin wrote earlier
 	rename(from: string, to: string): Promise<void>; // move a note (keeps links up to date in Obsidian)
 	writeBinary?(path: string, data: ArrayBuffer): Promise<void>; // create or overwrite a binary file (PDF export)
 }
@@ -80,6 +81,15 @@ function joinPath(folder: string, name: string): string {
 	return f ? `${f}/${name}` : name;
 }
 
+/** True if the note's front matter says it belongs to this article (the default template writes wallabag_id). */
+export function ownsNote(text: string, id: string): boolean {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+	const m = /^wallabag_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(fm);
+	return m?.[1] === id;
+}
+
+const CHECKPOINT_EVERY = 25;
+
 export async function syncEntries(
 	entries: WallabagEntry[],
 	settings: SyncSettings,
@@ -87,11 +97,13 @@ export async function syncEntries(
 	vault: VaultPort,
 	serverUrl: string,
 	htmlToMd: HtmlToMarkdown,
-	fetchPdf?: (id: number) => Promise<ArrayBuffer>
+	fetchPdf?: (id: number) => Promise<ArrayBuffer>,
+	onCheckpoint?: () => Promise<void> // called every 25 changes, so an interrupted sync keeps its records
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, pdfs: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
 	if (!templated) await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
+	let changed = 0;
 	for (const e of entries) {
 		try {
 			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
@@ -110,6 +122,7 @@ export async function syncEntries(
 					await vault.rename(prev.path, to);
 					prev = synced[key] = { path: to, updatedAt: prev.updatedAt };
 					r.moved++;
+					if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
 				}
 			}
 			if (prev && (settings.updateMode === 'create-once' || prev.updatedAt === e.updated_at)) {
@@ -120,10 +133,25 @@ export async function syncEntries(
 			const vars = entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix);
 			const folder = templated ? entryFolder(settings.folder, vars) : settings.folder;
 			if (templated && !prev) await vault.ensureFolder(folder); // nested folders created as needed
-			let path = prev?.path ?? joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
-			if (!prev && (await vault.exists(path))) {
-				// different article with the same title: add the id instead of overwriting someone's note
-				path = path.replace(/\.md$/, ` (${e.id}).md`);
+			let path = prev?.path ?? '';
+			if (!prev) {
+				// Never overwrite a file we don't know. Adopt it if it is our note for this article (after an interrupted
+				// sync or "Forget"), otherwise pick a free name (another article with the same title).
+				const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
+				path = want;
+				for (let n = 1; await vault.exists(path); n++) {
+					if (vault.read && ownsNote(await vault.read(path), key)) {
+						prev = { path, updatedAt: '' };
+						break;
+					}
+					path = want.replace(/\.md$/, n === 1 ? ` (${key}).md` : ` (${key}-${n}).md`);
+				}
+				if (prev && settings.updateMode === 'create-once') {
+					synced[key] = { path, updatedAt: e.updated_at };
+					r.skipped++;
+					if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
+					continue;
+				}
 			}
 			vars.pdf_link = '';
 			vars.pdf_path = '';
@@ -147,6 +175,7 @@ export async function syncEntries(
 			await vault.write(path, noteText(vars, settings.noteTemplate));
 			synced[key] = { path, updatedAt: e.updated_at };
 			if (prev) r.updated++; else r.created++;
+			if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
 		} catch (err) {
 			r.errors.push(`#${e.id} ${e.title}: ${(err as Error).message}`);
 		}

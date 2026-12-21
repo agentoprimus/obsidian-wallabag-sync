@@ -109,7 +109,7 @@ export class WallabagClient {
 
 	async listEntries(opts: ListOptions = {}): Promise<WallabagEntry[]> {
 		const perPage = opts.perPage ?? 50;
-		const maxPages = opts.maxPages ?? 200;
+		const maxPages = opts.maxPages ?? 2000; // 100,000 articles; oldest first, so a low cap would drop the newest
 		const out: WallabagEntry[] = [];
 		for (let page = 1; page <= maxPages; page++) {
 			const q: Record<string, string> = { page: String(page), perPage: String(perPage), sort: 'created', order: 'asc', detail: 'full' };
