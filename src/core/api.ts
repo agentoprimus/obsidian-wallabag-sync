@@ -46,6 +46,7 @@ export class WallabagClient {
 		});
 		const j = res.json as { access_token?: string; refresh_token?: string; expires_in?: number; error_description?: string };
 		if (res.status !== 200 || !j?.access_token) {
+			if (res.status === 200) throw new WallabagError('The server\'s answer does not come from Wallabag. Check the server URL.', 200);
 			throw new WallabagError(j?.error_description || `Authentication failed (HTTP ${res.status})`, res.status);
 		}
 		const t: TokenSet = {
@@ -83,7 +84,8 @@ export class WallabagClient {
 					refresh_token: this.tokens.refreshToken,
 				});
 				return t.accessToken;
-			} catch {
+			} catch (e) {
+				if (e instanceof WallabagError && e.status === undefined) throw e; // no connection: a login would fail too
 				/* fall through to a fresh login; credentials are kept */
 			}
 		}
@@ -117,11 +119,18 @@ export class WallabagClient {
 			if (opts.starred !== undefined) q.starred = String(opts.starred);
 			if (opts.since) q.since = String(opts.since);
 			const data = await this.get<WallabagPage>('/api/entries.json?' + form(q));
-			out.push(...(data._embedded?.items ?? []));
+			if (!Array.isArray(data?._embedded?.items)) throw new WallabagError('The server\'s answer is not a Wallabag article list. Check the server URL.', 200);
+			out.push(...data._embedded.items);
 			opts.onPage?.(page, data.pages);
 			if (page >= (data.pages || 1)) break;
 		}
 		return out;
+	}
+
+	async getEntry(id: number): Promise<WallabagEntry> {
+		const e = await this.get<WallabagEntry>(`/api/entries/${id}.json`);
+		if (e?.id !== id) throw new WallabagError('The server\'s answer is not a Wallabag article.', 200);
+		return e;
 	}
 
 	/** Wallabag's PDF export of one entry (the old plugin's "Export as PDF"). */
@@ -131,6 +140,8 @@ export class WallabagClient {
 			const res = await this.http({ url: `${this.creds.serverUrl}/api/entries/${id}/export.pdf`, method: 'GET', headers: { Authorization: 'Bearer ' + token } });
 			if (res.status === 401 && attempt === 0) { this.tokens = null; continue; }
 			if (res.status !== 200 || !res.arrayBuffer) throw new WallabagError(`Wallabag returned HTTP ${res.status} for the PDF of #${id}`, res.status);
+			const start = String.fromCharCode(...new Uint8Array(res.arrayBuffer.slice(0, 1024)));
+			if (!start.includes('%PDF')) throw new WallabagError(`Wallabag did not return a PDF for #${id}`, 200); // e.g. an error page
 			return res.arrayBuffer;
 		}
 		throw new WallabagError(`Wallabag refused the PDF of #${id}`, 401);

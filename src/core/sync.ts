@@ -1,7 +1,8 @@
 // Sync engine, independent of Obsidian: decides which entries become/updated notes.
 import type { WallabagEntry } from './types';
-import { entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
-import { renderTemplate, sanitizeFileName } from './text';
+import { annotationsMarkdown, entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
+import { WallabagError } from './api';
+import { hashText, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type Scope = 'unread' | 'archived' | 'starred' | 'all';
 export type UpdateMode = 'create-once' | 'update';
@@ -22,19 +23,31 @@ export interface SyncSettings {
 	pdfFolder?: string; // where PDFs go; empty = the note's folder
 }
 
-/** What the plugin remembers per synced entry (kept in plugin data, so it travels with Obsidian Sync). */
+/** What the plugin remembers per synced entry (kept in plugin data). Fields marked optional are missing in records written before 0.8.0. */
 export interface SyncedRecord {
-	path: string;
-	updatedAt: string;
+	path: string; // '' after the user deleted the note: never recreated
+	updatedAt: string; // the entry's updated_at when we last wrote or checked the note
+	signature?: string; // updated_at + annotations + output settings: changes when any of them changes
+	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
+	created?: string; // the entry's creation time: after a move to another server the same id is a different article
+	kept?: string; // signature of the change we did not apply because the user edited the note
+	dir?: string; // the folder we chose; a note that is somewhere else was moved by the user and stays there
+	pdf?: string; // the PDF we saved for it
+	text?: boolean; // the note has the article text
 }
 
 export interface VaultPort {
-	ensureFolder(path: string): Promise<void>;
-	exists(path: string): Promise<boolean>;
-	write(path: string, text: string): Promise<void>; // create or overwrite
-	read?(path: string): Promise<string>; // to recognise a note this plugin wrote earlier
+	ensureFolder(path: string): Promise<string>; // returns the folder's real path (its case can differ on macOS and Windows)
+	exists(path: string): Promise<boolean>; // is the name taken? (on macOS and Windows also when only the case differs)
+	isNote(path: string): boolean; // exactly this path is a file in the vault
+	create(path: string, text: string): Promise<void>;
+	/** Replace the text only if the current text still has this hash; false = it changed in the meantime. */
+	replace(path: string, text: string, expectedHash: string): Promise<boolean>;
+	read(path: string): Promise<string>;
+	/** Path of a note anywhere in the vault with this wallabag_id. Its url must be one of urls; a note without one counts only if needUrl is false. */
+	findNote?(id: number, urls: string[], needUrl: boolean): string | null;
 	rename(from: string, to: string): Promise<void>; // move a note (keeps links up to date in Obsidian)
-	writeBinary?(path: string, data: ArrayBuffer): Promise<void>; // create or overwrite a binary file (PDF export)
+	createBinary?(path: string, data: ArrayBuffer): Promise<void>; // new binary file (PDF export)
 }
 
 export interface SyncResult {
@@ -42,6 +55,7 @@ export interface SyncResult {
 	updated: number;
 	skipped: number;
 	moved: number;
+	kept: number; // changed in Wallabag, but the user edited the note
 	pdfs?: number;
 	errors: string[];
 }
@@ -81,13 +95,50 @@ function joinPath(folder: string, name: string): string {
 	return f ? `${f}/${name}` : name;
 }
 
-/** True if the note's front matter says it belongs to this article (the default template writes wallabag_id). */
-export function ownsNote(text: string, id: string): boolean {
-	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-	const m = /^wallabag_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(fm);
-	return m?.[1] === id;
+/** Short stable hash (djb2) of the settings that change a note's text. */
+export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix'>): string {
+	const str = `${s.noteTemplate}\u0000${s.tagPrefix}`;
+	let h = 5381;
+	for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+	return h.toString(36);
 }
 
+/** Wallabag does not touch an article's updated_at when an annotation is added, edited or deleted, so annotations are part of the signature. */
+export function signature(e: WallabagEntry, key = ''): string {
+	return [e.updated_at, ...(e.annotations ?? []).map((a) => `${a.id}:${hashText(`${a.quote}\u0000${a.text}`)}`).sort(), key].join('|');
+}
+
+/** Values the url property of this entry's note can have. */
+export function entryUrls(e: WallabagEntry, serverUrl: string): string[] {
+	return [e.url, e.given_url, `${serverUrl}/view/${e.id}`].filter((u): u is string => !!u);
+}
+
+/** Our note for this article? Looks only at the front matter: the id must match, and the url too if there is one. */
+export function ownsNote(text: string, id: number, urls: string[], needUrl = false): boolean {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+	if (!new RegExp(`^wallabag_id:\\s*["']?${id}["']?\\s*$`, 'm').test(fm)) return false;
+	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(fm)?.[1];
+	if (u === undefined) return !needUrl;
+	return urls.some((x) => u.replace(/^(["'])(.*)\1$/, '$2') === x || u === JSON.stringify(x));
+}
+
+const splitPath = (p: string): [string, string] => { const i = p.lastIndexOf('/'); return [i < 0 ? '' : p.slice(0, i), p.slice(i + 1)]; };
+const nfc = (p: string) => p.normalize('NFC');
+const cleanFolder = (p: string) => p.replace(/^\/+|\/+$/g, '');
+
+/** First free name: "Title.md", "Title (7).md", "Title (7-2).md"… */
+async function freePath(want: string, id: number, vault: VaultPort, ours?: (path: string) => Promise<boolean>): Promise<{ path: string; ours: boolean }> {
+	const [, stem = want, ext = ''] = /^(.*)(\.\w+)$/s.exec(want) ?? [];
+	let path = want;
+	for (let n = 1; await vault.exists(path); n++) {
+		if (await ours?.(path)) return { path, ours: true };
+		path = `${stem} (${n === 1 ? id : `${id}-${n}`})${ext}`;
+	}
+	return { path, ours: false };
+}
+
+const MARK = '\u0001';
+const ELSEWHERE = '?'; // as a record's dir: the user chose the note's place
 const CHECKPOINT_EVERY = 25;
 
 export async function syncEntries(
@@ -98,85 +149,183 @@ export async function syncEntries(
 	serverUrl: string,
 	htmlToMd: HtmlToMarkdown,
 	fetchPdf?: (id: number) => Promise<ArrayBuffer>,
-	onCheckpoint?: () => Promise<void> // called every 25 changes, so an interrupted sync keeps its records
+	onCheckpoint?: () => Promise<void>, // called every 25 changes, so an interrupted sync keeps its records
+	cancelled?: () => boolean, // the plugin was switched off
+	discardEditsIn?: string // the user asked to replace this note, edits included; entries must hold only its article
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, pdfs: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, kept: 0, pdfs: 0, errors: [] };
 	const templated = settings.folder.includes('{{');
-	if (!templated) await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
-	let changed = 0;
+	const force = discardEditsIn !== undefined;
+	const keep = settings.updateMode === 'create-once';
+	const outKey = outputKey(settings);
+	const fixedFolder = templated || force ? '' : await vault.ensureFolder(settings.folder); // old plugin issue #36: missing folder lost notes
+	let changed = 0, noAnswer = 0;
+	const checkpoint = async () => { if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint(); };
 	for (const e of entries) {
+		if (cancelled?.()) break;
 		try {
-			if (settings.onlyWithAnnotations && !(e.annotations?.length)) { r.skipped++; continue; }
-			if (!passesTagFilter(e, settings.includeTags, settings.excludeTags)) { r.skipped++; continue; }
-			const key = String(e.id);
-			let prev = synced[key];
-			if (prev && templated && settings.moveNotes) {
+			const id = String(e.id), urls = entryUrls(e, serverUrl), created = (e.created_at ?? '').slice(0, 19); // without the time zone
+			let prev: SyncedRecord | undefined = synced[id];
+			// Same id but another creation time: the user moved to another Wallabag server. Leave the old note alone.
+			const otherEntry = !!prev?.created && !!created && prev.created !== created;
+			if (otherEntry) prev = undefined;
+			if (force) {
+				// Only a note that certainly belongs to this article: the one we recorded, or one with the same id and url.
+				if (!(prev?.created && prev.path === discardEditsIn) && !ownsNote(await vault.read(discardEditsIn), e.id, urls, true)) {
+					throw new Error('this note does not belong to that article, so it was not changed');
+				}
+				prev = { ...prev, path: discardEditsIn, updatedAt: '' };
+			} else {
+				if (settings.onlyWithAnnotations && !prev && !(e.annotations?.length)) { r.skipped++; continue; }
+				if (!passesTagFilter(e, settings.includeTags, settings.excludeTags)) { r.skipped++; continue; }
+			}
+			if (prev && (!prev.path || !vault.isNote(prev.path))) {
+				// Deleted or moved, maybe while Obsidian was closed (or the note has not arrived from another device yet).
+				const found = vault.findNote?.(e.id, urls, false);
+				if (!found) { r.skipped++; continue; }
+				prev = synced[id] = { ...prev, path: found, dir: prev.dir ?? ELSEWHERE }; // the user chose this place
+			}
+			if (prev && !prev.created && !force) prev = synced[id] = { ...prev, created };
+			if (prev && templated && settings.moveNotes && !force) {
 				// issue #1: notes follow the entry, e.g. Wallabag/{{status}} moves a note from unread/ to archived/
-				const target = entryFolder(settings.folder, entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix));
-				const name = prev.path.split('/').pop() as string;
-				const current = prev.path.slice(0, prev.path.length - name.length).replace(/\/+$/, '');
-				if (current !== target.replace(/^\/+|\/+$/g, '') && (await vault.exists(prev.path))) {
-					await vault.ensureFolder(target);
-					let to = joinPath(target, name);
-					if (await vault.exists(to)) to = to.replace(/\.md$/, ` (${e.id}).md`);
+				let target = cleanFolder(entryFolder(settings.folder, entryVariables(e, serverUrl, () => '', settings.tagPrefix)));
+				const [current, name] = splitPath(prev.path);
+				const chosen = prev.dir ?? current;
+				if (nfc(current) === nfc(target)) target = current;
+				if (current !== target && current === chosen) target = cleanFolder(await vault.ensureFolder(target));
+				if (current !== target && current === chosen) {
+					const { path: to } = await freePath(joinPath(target, name), e.id, vault);
+					const oldPdf = prev.path.replace(/\.md$/, '.pdf'); // versions before 0.8.0 did not remember it
+					if (!prev.hash && !prev.pdf && settings.exportPdf && !settings.pdfFolder?.trim() && await vault.exists(oldPdf)) prev = { ...prev, pdf: oldPdf };
 					await vault.rename(prev.path, to);
-					prev = synced[key] = { path: to, updatedAt: prev.updatedAt };
+					prev = { ...prev, path: to };
 					r.moved++;
-					if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
+					await checkpoint();
 				}
+				if (splitPath(prev.path)[0] === target && prev.dir !== target) prev = { ...prev, dir: target };
+				synced[id] = prev;
 			}
-			if (prev && (settings.updateMode === 'create-once' || prev.updatedAt === e.updated_at)) {
-				// create-once keeps the user's edits (and respects deleted notes); unchanged entries need no rewrite
-				r.skipped++;
-				continue;
-			}
-			const vars = entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix);
-			const folder = templated ? entryFolder(settings.folder, vars) : settings.folder;
-			if (templated && !prev) await vault.ensureFolder(folder); // nested folders created as needed
-			let path = prev?.path ?? '';
-			if (!prev) {
-				// Never overwrite a file we don't know. Adopt it if it is our note for this article (after an interrupted
-				// sync or "Forget"), otherwise pick a free name (another article with the same title).
-				const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
-				path = want;
-				for (let n = 1; await vault.exists(path); n++) {
-					if (vault.read && ownsNote(await vault.read(path), key)) {
-						prev = { path, updatedAt: '' };
-						break;
-					}
-					path = want.replace(/\.md$/, n === 1 ? ` (${key}).md` : ` (${key}-${n}).md`);
-				}
-				if (prev && settings.updateMode === 'create-once') {
-					synced[key] = { path, updatedAt: e.updated_at };
+			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
+			const sig = signature(e, outKey);
+			let current = '', edited = false;
+			if (prev) {
+				if (!force && !prev.kept && prev.signature === sig && prev.hash) { r.skipped++; continue; }
+				current = await vault.read(prev.path);
+				edited = !!prev.hash && hashText(current) !== prev.hash;
+				if (!force && prev.kept === sig && (edited || !prev.hash)) {
+					// The user edited this note (or we can't tell): never overwrite it.
 					r.skipped++;
-					if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
 					continue;
 				}
 			}
-			vars.pdf_link = '';
-			vars.pdf_path = '';
-			if (settings.exportPdf && fetchPdf && vault.writeBinary) {
-				const name = path.split('/').pop() as string;
-				const pdfDir = settings.pdfFolder?.trim() || path.slice(0, path.length - name.length);
-				const pdfPath = joinPath(pdfDir, name.replace(/\.md$/, '.pdf'));
-				try {
-					if (!(await vault.exists(pdfPath))) {
-						if (settings.pdfFolder?.trim()) await vault.ensureFolder(pdfDir);
-						await vault.writeBinary(pdfPath, await fetchPdf(e.id));
-						r.pdfs = (r.pdfs ?? 0) + 1;
+			const vars = entryVariables(e, serverUrl, htmlToMd, settings.tagPrefix);
+			if (prev?.text && !vars.content) {
+				if (force) throw new Error('Wallabag no longer has the article text, and it would be lost, so the note was not changed');
+				r.skipped++;
+				continue;
+			}
+			let path = prev?.path ?? '', dir = prev?.dir;
+			if (!prev) {
+				const found = vault.findNote?.(e.id, urls, otherEntry); // e.g. after "Start over": the note may have been moved or renamed
+				if (found) prev = { path: found, updatedAt: '', dir: ELSEWHERE };
+				else {
+					if (cancelled?.()) break;
+					const folder = templated ? await vault.ensureFolder(entryFolder(settings.folder, vars)) : fixedFolder;
+					// Never overwrite a file we don't know. Adopt it if it is our note for this article (after an interrupted
+					// sync or "Start over"), otherwise pick a free name (another article with the same title).
+					const free = await freePath(joinPath(folder, noteFileName(vars, settings.fileNameTemplate)), e.id, vault,
+						async (p) => ownsNote(await vault.read(p), e.id, urls, otherEntry));
+					path = free.path;
+					if (free.ours) prev = { path, updatedAt: '' };
+					dir = cleanFolder(folder);
+				}
+				if (prev) {
+					path = prev.path;
+					dir = prev.dir ?? dir;
+					if (keep) {
+						synced[id] = { path, updatedAt: e.updated_at, created, dir };
+						r.skipped++;
+						await checkpoint();
+						continue;
 					}
-					vars.pdf_link = `[[${pdfPath}]]`;
-					vars.pdf_path = pdfPath;
+					current = await vault.read(path);
+				}
+			}
+
+			// The PDF's place is known before it is downloaded, because the note links to it.
+			vars.pdf_link = vars.pdf_path = '';
+			let pdf = '', havePdf = false;
+			if (settings.exportPdf && fetchPdf && vault.createBinary) {
+				const [noteDir, name] = splitPath(path);
+				const pdfDir = cleanFolder(settings.pdfFolder?.trim() ?? '') || noteDir;
+				pdf = prev?.pdf || joinPath(pdfDir, name.replace(/\.md$/, '.pdf'));
+				havePdf = await vault.exists(pdf);
+				if (havePdf && (!prev || (prev.hash && !prev.pdf && !edited))) { pdf = (await freePath(pdf, e.id, vault)).path; havePdf = false; } // another article's PDF
+			}
+			const setPdf = (p: string) => { vars.pdf_link = p ? `[[${p}]]` : ''; vars.pdf_path = p; };
+			setPdf(havePdf ? pdf : '');
+
+			if (prev && (!prev.hash || edited) && !force) {
+				// The text is not what we remember writing. It is still untouched if it is what we would write now: the last sync was
+				// interrupted before it saved its records, or another device wrote the note. Notes from before 0.8.0 have no hash;
+				// they may lack the newest annotations, which those versions did not notice, or show an earlier status.
+				const list = e.annotations ?? [];
+				let same = false;
+				for (let n = list.length; n >= (edited ? list.length : 0) && !same; n--) {
+					const now: Record<string, string> = { ...vars, annotations: annotationsMarkdown(list.slice(0, n)) };
+					const variants: Record<string, string>[] = [now];
+					if (!edited && prev.updatedAt !== e.updated_at) for (const archived of [true, false]) for (const starred of [true, false]) {
+						const old = { ...now, status: archived ? 'archived' : 'unread', is_archived: String(archived), is_starred: String(starred), updated_at: prev.updatedAt || (now.updated_at ?? '') };
+						variants.push(old, { ...old, archived_date: '' });
+					}
+					same = variants.some((v) => sameText(current, noteText({ ...v, synced_date: MARK }, settings.noteTemplate), MARK));
+				}
+				if (!same) {
+					// Without a hash we can't tell what changed; stay quiet only if it is surely nothing in Wallabag.
+					if (edited ? prev.signature !== sig : prev.updatedAt !== e.updated_at || list.length > 0) r.kept++; else r.skipped++;
+					synced[id] = { ...prev, path, created, dir, kept: sig };
+					continue;
+				}
+			}
+			if (cancelled?.()) break;
+			if (pdf && !havePdf && fetchPdf && vault.createBinary) {
+				try {
+					const data = await fetchPdf(e.id);
+					noAnswer = 0;
+					const [pdfDir, name] = splitPath(pdf);
+					pdf = joinPath(await vault.ensureFolder(pdfDir), name);
+					await vault.createBinary(pdf, data);
+					r.pdfs = (r.pdfs ?? 0) + 1;
+					setPdf(pdf);
 				} catch (err) {
-					// the note is still written; the PDF is retried when the note is next rewritten
+					// Several in a row without an answer: the server is the problem, so stop. The next sync goes on from here.
+					if (err instanceof WallabagError && (err.status === undefined || err.status === 401) && ++noAnswer >= 3) throw err;
+					// Otherwise the note is still written; the PDF is retried when the note is next rewritten.
+					pdf = '';
 					r.errors.push(`#${e.id} ${e.title}: PDF: ${(err as Error).message}`);
 				}
 			}
-			await vault.write(path, noteText(vars, settings.noteTemplate));
-			synced[key] = { path, updatedAt: e.updated_at };
-			if (prev) r.updated++; else r.created++;
-			if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
+			const text = noteText(vars, settings.noteTemplate);
+			const record: SyncedRecord = { path, updatedAt: e.updated_at, signature: sig, hash: hashText(text), created, dir, text: !!vars.content };
+			if (pdf || prev?.pdf) record.pdf = pdf || prev?.pdf;
+			if (cancelled?.()) break;
+			if (!prev) {
+				await vault.create(path, text);
+				r.created++;
+			} else if (!force && sameText(current, noteText({ ...vars, synced_date: MARK }, settings.noteTemplate), MARK)) { // at most the date of the sync differs: nothing to write
+				record.hash = hashText(current);
+				r.skipped++;
+			} else if (await vault.replace(path, text, hashText(current))) {
+				r.updated++;
+			} else { // edited while we were working
+				synced[id] = { ...prev, path, created, dir, kept: sig };
+				r.kept++;
+				continue;
+			}
+			synced[id] = record;
+			await checkpoint();
 		} catch (err) {
+			if (err instanceof WallabagError && noAnswer >= 3) throw err;
 			r.errors.push(`#${e.id} ${e.title}: ${(err as Error).message}`);
 		}
 	}

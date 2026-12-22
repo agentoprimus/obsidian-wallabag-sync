@@ -12,7 +12,10 @@ Written from scratch as a maintained replacement for the archived community plug
 
 ## Features
 - Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
-- **Keep my note** (default: a note is created once and never overwritten, so your edits are safe) or **Update the note** when the article or its annotations change in Wallabag.
+- **Keep my note** (default: a note is created once and not changed afterwards) or **Update the note** when the article changes in Wallabag, including new, edited or deleted annotations.
+- **Your edits are safe in both modes.** Once you change a note, the plugin leaves its text alone and tells you when the article has changed in Wallabag. To take over the new version, run **Discard my edits and update this note from Wallabag** on that note. (Versions before 0.8.0 did overwrite edited notes in "Update the note" mode.)
+- Move or rename notes as you like. Notes you delete are not created again, unless you use **Check everything again** in the settings.
+- If you sync your vault between devices, sync the plugin settings too (`data.json`, see Privacy below); otherwise a note updated on one device can look edited on another and is then left alone.
 - Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `wallabag_id` in their properties (keep that line if you use your own template).
 - Note template from a file in your vault, with front-matter-safe variables (titles with `:` `"` `?` don't break properties).
 - File-name template, e.g. `{{created_date}} {{title}}`; unsafe characters are removed; two articles with the same title never overwrite each other.

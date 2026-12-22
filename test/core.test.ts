@@ -2,10 +2,10 @@
 // local test Wallabag when WB_URL etc. are set (see test/README.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
+import { hashText, normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
 import { entryVariables, noteFileName, noteText } from '../src/core/note';
-import { WallabagClient } from '../src/core/api';
-import { syncEntries, scopeToQuery, parseTagList, passesTagFilter, entryFolder, type SyncSettings, type SyncedRecord } from '../src/core/sync';
+import { WallabagClient, WallabagError } from '../src/core/api';
+import { ownsNote, syncEntries, scopeToQuery, parseTagList, passesTagFilter, entryFolder, type SyncSettings, type SyncedRecord } from '../src/core/sync';
 import type { HttpFn, WallabagEntry } from '../src/core/types';
 
 const md = (h: string) => h.replace(/<[^>]+>/g, '').trim();
@@ -49,13 +49,18 @@ test('note variables: tag labels not slugs (#53), authors (#47)', () => {
 });
 
 function memVault() {
-	const files = new Map<string, string>(); const folders = new Set<string>();
+	const files = new Map<string, string>(); const folders = new Set<string>(); const bins = new Map<string, ArrayBuffer>();
 	return {
-		files, folders,
-		ensureFolder: async (p: string) => { folders.add(p); },
-		exists: async (p: string) => files.has(p),
-		write: async (p: string, t: string) => { files.set(p, t); },
-		rename: async (a: string, b: string) => { files.set(b, files.get(a) as string); files.delete(a); },
+		files, folders, bins,
+		ensureFolder: async (p: string) => { folders.add(p); return p; },
+		exists: async (p: string) => files.has(p) || bins.has(p),
+		isNote: (p: string) => files.has(p),
+		read: async (p: string) => files.get(p) ?? '',
+		create: async (p: string, t: string) => { assert.ok(!files.has(p), 'create over ' + p); files.set(p, t); },
+		replace: async (p: string, t: string, h: string) => { if (hashText(files.get(p) as string) !== h) return false; files.set(p, t); return true; },
+		findNote: (id: number, urls: string[], need: boolean) => [...files].find(([, t]) => ownsNote(t, id, urls, need))?.[0] ?? null,
+		rename: async (a: string, b: string) => { assert.ok(!files.has(b)); files.set(b, files.get(a) as string); files.delete(a); },
+		createBinary: async (p: string, d: ArrayBuffer) => { assert.ok(!bins.has(p)); bins.set(p, d); },
 	};
 }
 const settings = (o: Partial<SyncSettings> = {}): SyncSettings => ({
@@ -82,9 +87,7 @@ test('sync: same title for two articles does not overwrite', async () => {
 });
 
 test('PDF export: saved next to the note or in a PDF folder, {{pdf_link}} in the note, failure keeps the note (old plugin "Export as PDF")', async () => {
-	const bins = new Map<string, ArrayBuffer>();
-	const v = { ...memVault(), writeBinary: async (p: string, d: ArrayBuffer) => { bins.set(p, d); } };
-	v.exists = async (p: string) => v.files.has(p) || bins.has(p);
+	const v = memVault(), bins = v.bins;
 	const pdf = new Uint8Array([37, 80, 68, 70]).buffer; // "%PDF"
 	const calls: number[] = [];
 	const fetchPdf = async (id: number) => { calls.push(id); if (id === 9) throw new Error('HTTP 500'); return pdf; };
@@ -159,9 +162,9 @@ test('move notes: archiving moves unread/ -> archived/, keeps edits, respects de
 
 test('interrupted sync: progress is saved every 25 notes and the next sync makes no duplicates', async () => {
 	const v = memVault(); const items = Array.from({ length: 60 }, (_, i) => entry({ id: i + 1, title: 'Post ' + i }));
-	const port = { ...v, read: async (p: string) => v.files.get(p) ?? '' };
+	const port = v;
 	let writes = 0; let saves = 0;
-	const dying = { ...port, write: (p: string, t: string) => (++writes > 40 ? new Promise<void>(() => {}) : port.write(p, t)) };
+	const dying = { ...port, create: (p: string, t: string) => (++writes > 40 ? new Promise<void>(() => {}) : port.create(p, t)) };
 	void syncEntries(items, settings(), {}, dying, 'https://w', md, undefined, async () => { saves++; });
 	await new Promise((r) => setTimeout(r, 50));
 	assert.equal(v.files.size, 40);
@@ -174,7 +177,7 @@ test('interrupted sync: progress is saved every 25 notes and the next sync makes
 });
 
 test('files that are not this article\'s note are never overwritten', async () => {
-	const v = memVault(); const port = { ...v, read: async (p: string) => v.files.get(p) ?? '' };
+	const v = memVault(); const port = v;
 	v.files.set('Wallabag/Post.md', 'mine\nwallabag_id: 8'); // id outside front matter does not count
 	v.files.set('Wallabag/Post (8).md', 'also mine');
 	await syncEntries([entry({ id: 8, title: 'Post' })], settings({ updateMode: 'update' }), {}, port, 'https://w', md);
@@ -238,12 +241,146 @@ test('integration: real local Wallabag', { skip: !live }, async () => {
 	assert.match(plain ?? '', /> Hello world\.\n\nmy note/);
 });
 
-test('duplicate finder keeps the tracked note, else the oldest, and ignores single notes', async () => {
-	const { findDuplicates } = await import('../src/core/dupes');
-	const g = findDuplicates([
-		{ path: 'W/A.md', id: '1', mtime: 5 }, { path: 'W/A (1).md', id: '1', mtime: 1 },
-		{ path: 'W/B.md', id: '2', mtime: 3 }, { path: 'W/B (2).md', id: '2', mtime: 9 },
-		{ path: 'W/C.md', id: '3', mtime: 1 }, { path: 'W/x.md', id: '', mtime: 1 }, { path: 'W/y.md', id: '', mtime: 1 },
-	], { 1: { path: 'W/A.md' } });
-	assert.deepEqual(g.map((x) => [x.id, x.keep.path, x.copies.map((c) => c.path)]), [['1', 'W/A.md', ['W/A (1).md']], ['2', 'W/B.md', ['W/B (2).md']]]);
+const ann = (id: number, quote: string, text = '') => ({ id, text, quote, created_at: '', updated_at: '' });
+const upd = settings({ updateMode: 'update' });
+const P = 'Wallabag/T x.md';
+type V = ReturnType<typeof memVault>;
+const run = (v: V, s: Record<string, SyncedRecord>, es: WallabagEntry[], st = upd, discard?: string) =>
+	syncEntries(es, st, s, v, 'https://w', md, undefined, undefined, undefined, discard);
+
+test('annotations: new, edited and deleted ones reach the note although updated_at stays the same', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await run(v, s, [entry()]);
+	assert.equal((await run(v, s, [entry()])).skipped, 1);
+	assert.equal((await run(v, s, [entry({ annotations: [ann(1, 'a quote')] })])).updated, 1);
+	assert.match(v.files.get(P)!, /> a quote/);
+	assert.equal((await run(v, s, [entry({ annotations: [ann(1, 'a quote', 'my comment')] })])).updated, 1);
+	assert.match(v.files.get(P)!, /my comment/);
+	assert.equal((await run(v, s, [entry()])).updated, 1);
+	assert.doesNotMatch(v.files.get(P)!, /a quote/);
+});
+
+test('edited notes are never overwritten; undoing the edit or the discard command updates them', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, a = entry({ annotations: [ann(1, 'q')] });
+	await run(v, s, [entry()]);
+	const orig = v.files.get(P)!;
+	v.files.set(P, orig + '\nmy edit');
+	let r = await run(v, s, [a]);
+	assert.deepEqual([r.kept, r.updated], [1, 0]);
+	r = await run(v, s, [a]);
+	assert.deepEqual([r.kept, r.skipped], [0, 1]); // reported once
+	assert.match(v.files.get(P)!, /my edit$/);
+	v.files.set(P, orig);
+	assert.equal((await run(v, s, [a])).updated, 1);
+	v.files.set(P, v.files.get(P)! + 'edit 2');
+	v.files.set('Other.md', '---\nwallabag_id: 7\n---\nmy essay'); // no url: not certainly this article's note
+	assert.match((await run(v, s, [entry()], upd, 'Other.md')).errors[0], /does not belong/);
+	assert.match((await run(v, s, [entry({ content: null })], upd, P)).errors[0], /would be lost/);
+	assert.match(v.files.get(P)!, /edit 2$/);
+	assert.equal((await run(v, s, [a], upd, P)).updated, 1);
+	assert.doesNotMatch(v.files.get(P)!, /edit 2/);
+});
+
+test('upgrade from 0.7.x: untouched notes get the annotations they missed, edited ones are left alone', async () => {
+	const two = entry({ annotations: [ann(1, 'one'), ann(2, 'two')] });
+	for (const had of [0, 1, 2]) {
+		const v = memVault(), s: Record<string, SyncedRecord> = {};
+		await run(v, s, [{ ...two, annotations: two.annotations.slice(0, had) }]);
+		s['7'] = { path: P, updatedAt: two.updated_at }; // record as written by 0.7.x
+		const r = await run(v, s, [two]);
+		assert.deepEqual([r.updated, r.kept], had === 2 ? [0, 0] : [1, 0]);
+		assert.match(v.files.get(P)!, /> one\n\n> two/);
+		s['7'] = { path: P, updatedAt: two.updated_at };
+		v.files.set(P, v.files.get(P)! + 'mine');
+		await run(v, s, [entry()]);
+		assert.match(v.files.get(P)!, /> two[^]*mine$/);
+	}
+});
+
+test('records lost by an interrupted sync: untouched notes are recognised and stay up to date', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, a = entry({ annotations: [ann(1, 'q')] });
+	await run(v, s, [entry()]);
+	const before = { ...s['7'] };
+	await run(v, s, [a]); // the note is written, then the app is killed before the record is saved
+	s['7'] = before;
+	const r = await run(v, s, [a]);
+	assert.deepEqual([r.kept, r.skipped], [0, 1]);
+	assert.equal((await run(v, s, [entry({ annotations: [ann(1, 'q'), ann(2, 'later')] })])).updated, 1);
+});
+
+test('upgrade from 0.7.x: templates with a status, a PDF next to a note that moves, a sync date', async () => {
+	const later = { is_archived: 1, is_starred: 0, archived_at: '2026-12-08T00:00:00+0000', updated_at: '2026-12-08T00:00:00+0000', content: '<p>Hi</p>' };
+	const st = settings({ updateMode: 'update', folder: 'W/{{status}}', moveNotes: true, exportPdf: true, noteTemplate: '{{synced_date}} {{status}} {{is_starred}} {{updated_at}} {{archived_date}} {{pdf_link}} {{content}} {{annotations}}' });
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, pdf = async () => new ArrayBuffer(4);
+	await syncEntries([entry()], st, s, v, 'https://w', md, pdf);
+	v.files.set('W/unread/T x.md', v.files.get('W/unread/T x.md')!.replace(/^\S+/, '2025-03-04'));
+	const old = { path: 'W/unread/T x.md', updatedAt: entry().updated_at };
+	s['7'] = { ...old };
+	assert.deepEqual([(await syncEntries([entry()], st, s, v, 'https://w', md, pdf)).skipped, v.files.get('W/unread/T x.md')!.slice(0, 10)], [1, '2025-03-04']); // not rewritten for the date
+	s['7'] = { ...old };
+	const r = await syncEntries([entry(later)], st, s, v, 'https://w', md, pdf);
+	assert.deepEqual([r.moved, r.updated, r.kept, v.bins.size], [1, 1, 0, 1]);
+	assert.match(v.files.get('W/archived/T x.md')!, /archived false 2026-12-08T\S+ 2026-12-08 \[\[W\/unread\/T x\.pdf\]\]/);
+});
+
+test('a date the user corrected is an edit, a status set by hand stays, a changed date in the article arrives', async () => {
+	const today = new Date().toISOString().slice(0, 10), a = entry({ created_at: today + 'T01:00:00+0000', content: '<p>On 2020-01-01</p>' });
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await run(v, s, [a]);
+	assert.equal((await run(v, s, [{ ...a, updated_at: 'x', content: `<p>On ${today}</p>` }])).updated, 1);
+	v.files.set(P, v.files.get(P)!.replace('saved: ' + today, 'saved: 2019-05-05'));
+	await run(v, s, [{ ...a, updated_at: 'y' }]);
+	await run(v, s, [{ ...a, updated_at: 'y', annotations: [ann(1, 'q')] }]);
+	assert.match(v.files.get(P)!, /saved: 2019-05-05/);
+	const w = memVault(), st = settings({ updateMode: 'update', noteTemplate: '{{status}} {{content}}' });
+	w.files.set(P, 'archived Hi');
+	await run(w, { 7: { path: P, updatedAt: entry().updated_at } }, [entry()], st);
+	assert.equal(w.files.get(P), 'archived Hi');
+});
+
+test('moved notes are found, deleted notes stay deleted, notes the user moved stay there', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, changed = { updated_at: '2026-12-09T00:00:00+0000' };
+	await run(v, s, [entry(), entry({ id: 8, title: 'Gone', url: 'https://e.com/b' })]);
+	v.files.set('Elsewhere/Mine.md', v.files.get(P)!); v.files.delete(P); v.files.delete('Wallabag/Gone.md');
+	const r = await run(v, s, [entry({ ...changed, title: 'New' }), entry({ id: 8, title: 'Gone', url: 'https://e.com/b', ...changed })]);
+	assert.deepEqual([r.updated, r.created, v.files.size], [1, 0, 1]);
+	assert.match(v.files.get('Elsewhere/Mine.md')!, /title: "New"/);
+
+	const w = memVault(), t: Record<string, SyncedRecord> = {}, st = settings({ folder: 'W/{{status}}', moveNotes: true });
+	await run(w, t, [entry()], st);
+	w.files.set('Projects/T x.md', w.files.get('W/unread/T x.md')!); w.files.delete('W/unread/T x.md');
+	t['7'].path = 'Projects/T x.md'; // what the rename event does
+	assert.equal((await run(w, t, [entry({ is_archived: 1, ...changed })], st)).moved, 0);
+	assert.ok(w.files.has('Projects/T x.md'));
+});
+
+test('another server: the same id is another article, the old note stays', async () => {
+	for (const st of [upd, settings()]) {
+		const v = memVault(), s: Record<string, SyncedRecord> = {};
+		await run(v, s, [entry()], st);
+		const old = v.files.get(P);
+		const r = await run(v, s, [entry({ title: 'Else', url: 'https://z.org/', created_at: '2020-01-01T00:00:00+0000' })], st);
+		assert.deepEqual([r.created, v.files.get(P), v.files.has('Wallabag/Else.md')], [1, old, true]);
+		// the same server with another time zone is not another server
+		assert.equal((await run(v, s, [entry({ title: 'Else', url: 'https://z.org/', created_at: '2020-01-01T00:00:00+0100' })], st)).created, 0);
+	}
+});
+
+test('PDF: same titles in different folders get their own file; three failures without an answer stop the sync', async () => {
+	const v = memVault(), pdf = new ArrayBuffer(4);
+	const st = settings({ folder: 'W/{{status}}', exportPdf: true, pdfFolder: 'PDF', noteTemplate: 'x {{pdf_path}}' });
+	await syncEntries([entry(), entry({ id: 8, is_archived: 1 })], st, {}, v, 'https://w', md, async () => pdf);
+	assert.deepEqual([...v.bins.keys()], ['PDF/T x.pdf', 'PDF/T x (8).pdf']);
+	assert.equal(v.files.get('W/archived/T x.md'), 'x PDF/T x (8).pdf');
+	let calls = 0;
+	const many = Array.from({ length: 9 }, (_, i) => entry({ id: 20 + i, title: 'N' + i }));
+	await assert.rejects(syncEntries(many, st, {}, v, 'https://w', md, async () => { calls++; throw new WallabagError('no answer'); }), /no answer/);
+	assert.equal(calls, 3);
+});
+
+test('client: an answer that is not from Wallabag and an error page instead of a PDF are reported', async () => {
+	const creds = { serverUrl: 'https://w', clientId: 'c', clientSecret: 's', username: 'u', password: 'p' }, tok = { accessToken: 'a', refreshToken: '', expiresAt: Date.now() + 1e6 };
+	const c = new WallabagClient(async () => ({ status: 200, json: null, arrayBuffer: new TextEncoder().encode('<html>').buffer as ArrayBuffer }), creds, tok, () => {});
+	await assert.rejects(c.listEntries(), /not a Wallabag article list/);
+	await assert.rejects(c.exportPdf(1), /did not return a PDF/);
 });

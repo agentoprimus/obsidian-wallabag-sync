@@ -1,5 +1,5 @@
 // Turn a Wallabag entry into template variables, a file name and the note text.
-import type { WallabagEntry } from './types';
+import type { WallabagAnnotation, WallabagEntry } from './types';
 import { isoDate, renderTemplate, sanitizeFileName, yamlList, yamlString } from './text';
 
 export type HtmlToMarkdown = (html: string) => string;
@@ -26,6 +26,15 @@ wallabag_id: {{id}}
 
 export const DEFAULT_FILENAME_TEMPLATE = '{{title}}';
 
+export function annotationsMarkdown(list: WallabagAnnotation[]): string {
+	return list
+		.map((a) => {
+			const quote = (a.quote || '').trim().split('\n').map((l) => '> ' + l).join('\n');
+			return a.text ? `${quote}\n\n${a.text.trim()}` : quote;
+		})
+		.join('\n\n');
+}
+
 const bool = (v: number | boolean) => v === true || v === 1;
 
 export function entryVariables(
@@ -36,12 +45,6 @@ export function entryVariables(
 ): Record<string, string> {
 	const authors = (e.published_by ?? []).filter(Boolean);
 	const tags = (e.tags ?? []).map((t) => tagPrefix + t.label.trim().replace(/\s+/g, '-'));
-	const annotations = (e.annotations ?? [])
-		.map((a) => {
-			const quote = (a.quote || '').trim().split('\n').map((l) => '> ' + l).join('\n');
-			return a.text ? `${quote}\n\n${a.text.trim()}` : quote;
-		})
-		.join('\n\n');
 	const wallabagLink = `${serverUrl}/view/${e.id}`;
 	return {
 		id: String(e.id),
@@ -72,7 +75,7 @@ export function entryVariables(
 		is_starred: bool(e.is_starred) ? 'true' : 'false',
 		language: e.language ?? '',
 		preview_picture: e.preview_picture ?? '',
-		annotations,
+		annotations: annotationsMarkdown(e.annotations ?? []),
 		content: e.content ? htmlToMd(e.content).trim() : '',
 		content_html: e.content ?? '', // fork option 'Convert HTML to markdown: off'
 		synced_date: new Date().toISOString().slice(0, 10),
@@ -84,5 +87,9 @@ export function noteFileName(vars: Record<string, string>, fileNameTemplate: str
 }
 
 export function noteText(vars: Record<string, string>, noteTemplate: string): string {
-	return renderTemplate(noteTemplate || DEFAULT_NOTE_TEMPLATE, vars).replace(/\n{3,}/g, '\n\n');
+	// Collapse the gaps empty variables leave behind, but not blank lines inside code blocks.
+	return renderTemplate(noteTemplate || DEFAULT_NOTE_TEMPLATE, vars)
+		.split(/(^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$)/m)
+		.map((part, i) => (i % 2 ? part : part.replace(/\n{3,}/g, '\n\n')))
+		.join('');
 }

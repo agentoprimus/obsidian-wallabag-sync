@@ -1,12 +1,15 @@
-import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVersion, requestUrl, Setting, TFile } from 'obsidian';
+import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVersion, requestUrl, Setting, TFile, TFolder } from 'obsidian';
 import { WallabagClient, WallabagError } from './core/api';
-import { parseTagList, scopeToQuery, syncEntries, type VaultPort } from './core/sync';
+import { parseTagList, scopeToQuery, syncEntries, type SyncedRecord, type VaultPort } from './core/sync';
+import { hashText } from './core/text';
 import type { HttpFn } from './core/types';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
 
 export default class WallabagSyncPlugin extends Plugin {
 	settings: PluginSettings = { ...DEFAULT_SETTINGS };
 	private running = false;
+	private unloaded = false;
+	private atStart: Record<string, SyncedRecord> = {}; // the records when the running sync started
 	private autoSyncTimer: number | null = null;
 	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
@@ -33,10 +36,63 @@ export default class WallabagSyncPlugin extends Plugin {
 					.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
 			}).open();
 		}) });
+		this.addCommand({ id: 'discard-edits-current', name: 'Discard my edits and update this note from Wallabag', checkCallback: (checking) => {
+			const id = this.activeEntryId();
+			const f = this.app.workspace.getActiveFile();
+			if (id === null || !f || !this.settings.serverUrl || this.running) return false;
+			if (!checking) void this.sync(false, { id, path: f.path });
+			return true;
+		} });
 		if (this.settings.syncOnStartup) {
 			this.app.workspace.onLayoutReady(() => { void this.sync(true); });
 		}
+		// Keep track of notes the user moves, renames or deletes, so a sync never recreates them at the old path.
+		// Folders too: a moved folder moves the paths of all synced notes inside it.
+		this.registerEvent(this.app.vault.on('rename', (f, oldPath) => {
+			let changed = false;
+			for (const r of Object.values(this.settings.synced)) {
+				if (r.pdf === oldPath) { r.pdf = f.path; changed = true; }
+				if (r.path === oldPath) { r.path = f.path; changed = true; }
+				else if (r.path.startsWith(oldPath + '/')) { r.path = f.path + r.path.slice(oldPath.length); changed = true; }
+			}
+			if (changed) void this.saveSettings();
+		}));
+		this.registerEvent(this.app.vault.on('delete', (f) => {
+			let changed = false;
+			for (const r of Object.values(this.settings.synced)) {
+				if (r.path && (r.path === f.path || r.path.startsWith(f.path + '/'))) { r.path = ''; changed = true; }
+			}
+			if (changed) void this.saveSettings();
+		}));
 		this.scheduleAutoSync();
+	}
+
+	onunload() {
+		if (this.running) void this.saveSettings(); // the records so far
+		this.unloaded = true; // a running sync stops at the next link and no longer saves over newer settings
+	}
+
+	/** data.json was changed from outside, usually by a sync tool: take over the settings and records of the other device. */
+	async onExternalSettingsChange() {
+		const data = (await this.loadData()) as Partial<PluginSettings> | null;
+		if (!data) return;
+		const { synced, ...rest } = data;
+		Object.assign(this.settings, rest);
+		const mine = this.settings.synced; // same object on purpose: a running sync and the settings tab hold on to it
+		if (!this.running) for (const k of Object.keys(mine)) delete mine[k];
+		// During a sync, keep only the records this sync has written itself.
+		for (const [k, v] of Object.entries(synced ?? {})) if (!this.running || mine[k] === this.atStart[k]) mine[k] = v;
+		this.scheduleAutoSync();
+	}
+
+	/** "Check everything again": deleted notes are created again, untouched notes are refreshed, edited ones stay as they are. */
+	async startOver() {
+		const synced = this.settings.synced;
+		for (const [k, r] of Object.entries(synced)) {
+			if (!r.path || !(this.app.vault.getAbstractFileByPath(r.path) instanceof TFile)) delete synced[k];
+			else synced[k] = { ...r, signature: '', kept: undefined };
+		}
+		await this.saveSettings();
 	}
 
 	/** (Re)start the periodic background sync; 0 minutes = off. */
@@ -61,11 +117,17 @@ export default class WallabagSyncPlugin extends Plugin {
 	}
 
 	private http: HttpFn = async (req) => {
-		const res = await requestUrl({
-			url: req.url, method: req.method, headers: req.headers, body: req.body, contentType: req.contentType, throw: false,
+		let timer = 0;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = window.setTimeout(() => reject(new WallabagError('The server did not answer in time.')), req.url.endsWith('.pdf') ? 300_000 : 120_000);
 		});
+		const res = await Promise.race([
+			requestUrl({ url: req.url, method: req.method, headers: req.headers, body: req.body, contentType: req.contentType, throw: false })
+				.catch((e: unknown) => { throw new WallabagError(`Could not reach the server (${(e as Error).message}).`); }),
+			timeout,
+		]).finally(() => window.clearTimeout(timer));
 		let json: unknown = null;
-		try { json = res.json; } catch { /* non-JSON error page */ }
+		try { json = res.json; } catch { /* non-JSON body */ }
 		return { status: res.status, json, arrayBuffer: res.arrayBuffer };
 	};
 
@@ -74,7 +136,7 @@ export default class WallabagSyncPlugin extends Plugin {
 		return new WallabagClient(this.http,
 			{ serverUrl: s.serverUrl, clientId: s.clientId, clientSecret: s.clientSecret, username: s.username, password: s.password },
 			s.tokens,
-			async (t) => { this.settings.tokens = t; await this.saveSettings(); });
+			async (t) => { this.settings.tokens = t; if (!this.unloaded) await this.saveSettings(); });
 	}
 
 	async testConnection() {
@@ -88,33 +150,56 @@ export default class WallabagSyncPlugin extends Plugin {
 
 	private vaultPort(): VaultPort {
 		const vault = this.app.vault;
+		let index: Map<number, { path: string; url: unknown }[]> | null = null; // built once per sync
+		const file = (p: string) => {
+			const f = vault.getAbstractFileByPath(normalizePath(p));
+			if (!(f instanceof TFile)) throw new Error(`"${p}" is not a note`);
+			return f;
+		};
 		return {
 			ensureFolder: async (p) => {
 				const path = normalizePath(p || '/');
-				if (path === '/' || vault.getAbstractFileByPath(path)) return;
+				if (path === '/' || vault.getAbstractFileByPath(path)) return path === '/' ? '' : path;
 				let cur = '';
-				for (const seg of path.split('/')) { // create parents one by one (folder templates like Wallabag/{{status}})
-					cur = cur ? `${cur}/${seg}` : seg;
-					if (!vault.getAbstractFileByPath(cur)) await vault.createFolder(cur);
+				for (const seg of path.split('/')) {
+					const next = cur ? `${cur}/${seg}` : seg;
+					if (vault.getAbstractFileByPath(next)) { cur = next; continue; }
+					// On macOS and Windows "Links" and "links" are the same folder: use the one that is there.
+					const parent = cur ? vault.getAbstractFileByPath(cur) : vault.getRoot();
+					const twin = parent instanceof TFolder && (await vault.adapter.exists(next))
+						? parent.children.find((c) => c instanceof TFolder && c.name.toLowerCase() === seg.toLowerCase()) : undefined;
+					if (twin) { cur = twin.path; continue; }
+					await vault.createFolder(next);
+					cur = next;
 				}
+				return cur;
 			},
-			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
-			writeBinary: async (p, data) => {
-				const path = normalizePath(p);
-				const f = vault.getAbstractFileByPath(path);
-				if (f instanceof TFile) await vault.modifyBinary(f, data);
-				else await vault.createBinary(path, data);
+			isNote: (p) => vault.getAbstractFileByPath(normalizePath(p)) instanceof TFile,
+			// The second check finds names that differ only in case on macOS and Windows.
+			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)) || vault.adapter.exists(normalizePath(p)),
+			findNote: (id, urls, needUrl) => {
+				if (!index) {
+					index = new Map();
+					for (const f of vault.getMarkdownFiles()) {
+						const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+						const v = Number(fm?.wallabag_id);
+						if (!fm || !Number.isInteger(v) || v <= 0) continue;
+						index.set(v, [...(index.get(v) ?? []), { path: f.path, url: fm.url }]);
+					}
+				}
+				return index.get(id)?.find((n) => urls.includes(String(n.url)) || (!needUrl && (n.url === undefined || n.url === null)))?.path ?? null;
 			},
 			read: async (p) => {
 				const f = vault.getAbstractFileByPath(normalizePath(p));
-				return f instanceof TFile ? vault.cachedRead(f) : '';
+				return f instanceof TFile ? vault.read(f) : '';
 			},
-			write: async (p, text) => {
-				const path = normalizePath(p);
-				const f = vault.getAbstractFileByPath(path);
-				if (f instanceof TFile) await vault.process(f, () => text);
-				else await vault.create(path, text);
+			create: async (p, text) => { await vault.create(normalizePath(p), text); },
+			replace: async (p, text, expectedHash) => {
+				let ok = false;
+				await vault.process(file(p), (cur) => { ok = hashText(cur) === expectedHash; return ok ? text : cur; });
+				return ok;
 			},
+			createBinary: async (p, data) => { await vault.createBinary(normalizePath(p), data); },
 			rename: async (from, to) => {
 				const f = vault.getAbstractFileByPath(normalizePath(from));
 				if (!(f instanceof TFile)) return;
@@ -128,13 +213,14 @@ export default class WallabagSyncPlugin extends Plugin {
 		};
 	}
 
+	/** The user's template; '' = built-in. A missing or empty file stops the sync: rewriting every note with another template would be worse. */
 	private async noteTemplate(): Promise<string> {
 		const p = this.settings.noteTemplateFile;
 		if (!p) return '';
 		const f = this.app.vault.getAbstractFileByPath(normalizePath(p.endsWith('.md') ? p : p + '.md'));
-		if (f instanceof TFile) return this.app.vault.read(f);
-		new Notice(`Wallabag: template file "${p}" not found, using the built-in template.`);
-		return '';
+		const text = f instanceof TFile ? await this.app.vault.read(f) : '';
+		if (!text.trim()) throw new WallabagError(`template note "${p}" is missing or empty, so nothing was synced. Correct the path in the settings, or clear it to use the built-in template.`);
+		return text;
 	}
 
 	/** wallabag_id from the active note's front matter, or from the plugin's synced map. */
@@ -170,20 +256,23 @@ export default class WallabagSyncPlugin extends Plugin {
 	 * killed at that moment the settings are lost. Frequent saves would make that likely. */
 	private lastCheckpoint = 0;
 	private async checkpoint() {
-		if (Date.now() - this.lastCheckpoint < 30000) return;
+		if (this.unloaded || Date.now() - this.lastCheckpoint < 30000) return;
 		this.lastCheckpoint = Date.now();
 		await this.saveSettings();
 	}
 
-	async sync(quiet = false) {
+	async sync(quiet = false, discard?: { id: number; path: string }) {
 		if (this.running) { if (!quiet) new Notice('Wallabag: a sync is already running.'); return; }
 		this.running = true;
 		this.lastCheckpoint = Date.now();
+		this.atStart = { ...this.settings.synced };
 		const s = this.settings;
 		const notice = quiet ? null : new Notice('Wallabag: syncing…', 0);
 		try {
+			const client = this.client();
+			const noteTemplate = await this.noteTemplate();
 			const since = s.sinceDays > 0 ? Math.floor(Date.now() / 1000) - s.sinceDays * 86400 : undefined;
-			const entries = await this.client().listEntries({
+			const entries = discard ? [await client.getEntry(discard.id)] : await client.listEntries({
 				...scopeToQuery(s.scope), since,
 				onPage: (page, pages) => notice?.setMessage(`Wallabag: fetching page ${page} of ${pages}…`),
 			});
@@ -191,14 +280,15 @@ export default class WallabagSyncPlugin extends Plugin {
 				folder: s.folder, scope: s.scope, sinceDays: s.sinceDays, updateMode: s.updateMode,
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
 				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
-				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
+				noteTemplate, tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
 				exportPdf: s.exportPdf, pdfFolder: s.pdfFolder,
-			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => this.client().exportPdf(id), () => this.checkpoint());
-			await this.saveSettings();
-			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
+			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => client.exportPdf(id), () => this.checkpoint(),
+			() => this.unloaded, discard?.path);
+			if (this.unloaded) { notice?.hide(); return; }
+			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Wallabag but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.moved || r.errors.length) new Notice(msg, 8000);
+			if (!quiet || r.created || r.updated || r.moved || r.kept || r.errors.length) new Notice(msg, 8000);
 			this.lastQuietError = '';
 		} catch (e) {
 			notice?.hide();
@@ -207,6 +297,7 @@ export default class WallabagSyncPlugin extends Plugin {
 			if (!quiet || m !== this.lastQuietError) new Notice('Wallabag: ' + m, 10000);
 			if (quiet) this.lastQuietError = m;
 		} finally {
+			if (!this.unloaded) await this.saveSettings(); // also after errors: keeps the records of notes already written
 			this.running = false;
 		}
 	}

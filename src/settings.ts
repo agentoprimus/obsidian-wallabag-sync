@@ -68,7 +68,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync check every article again: notes that are still in place are recognised, and deleted ones are created again.`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. After this, the next sync checks every article again: notes you deleted are created again, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'API client', desc: 'Create an API client in Wallabag under "API clients management", then enter its client ID and secret here. ' +
@@ -98,7 +98,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 					.addText((t) => t.setPlaceholder('read, research').setValue(s.includeTags).onChange(async (v) => { s.includeTags = v; await save(); })) },
 				{ name: 'Skip articles with these tags', desc: 'Comma-separated. Wins over the setting above.', render: (st) => st
 					.addText((t) => t.setPlaceholder('later, links').setValue(s.excludeTags).onChange(async (v) => { s.excludeTags = v; await save(); })) },
-				{ name: 'When an article changes in Wallabag', desc: '"Keep my note" never overwrites a note after it is created (your edits are safe). "Update the note" rewrites it from the template when the article or its annotations change.', render: (st) => st
+				{ name: 'When an article changes in Wallabag', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it from the template when the article, its annotations or your template change, unless you edited the note: then it is left alone. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
 				{ name: 'Save a PDF of each article', desc: 'Downloads Wallabag\'s PDF export for each new note. Link it from your note template with {{pdf_link}}, e.g. "annotation-target: {{pdf_link}}" for the Annotator plugin.', render: (st) => st
@@ -117,7 +117,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 			{ heading: 'Notes', rows: [
 				{ name: 'File name template', desc: 'Variables like {{title}}, {{created_date}}, {{domain}}, {{id}}. Unsafe characters are removed.', render: (st) => st
 					.addText((t) => t.setValue(s.fileNameTemplate).onChange(async (v) => { s.fileNameTemplate = v || DEFAULT_FILENAME_TEMPLATE; await save(); })) },
-				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template.', render: (st) => st
+				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template. Keep "wallabag_id: {{id}}" in its front matter, so the plugin can find notes you move.', render: (st) => st
 					.addText((t) => t.setPlaceholder('Templates/Wallabag.md').setValue(s.noteTemplateFile).onChange(async (v) => { s.noteTemplateFile = v.trim(); await save(); })) },
 				{ name: 'Tag prefix', desc: 'Optional, e.g. "wallabag/" turns tag "news" into #wallabag/news.', render: (st) => st
 					.addText((t) => t.setValue(s.tagPrefix).onChange(async (v) => { s.tagPrefix = v.trim(); await save(); })) },
@@ -129,11 +129,11 @@ export class WallabagSettingTab extends PluginSettingTab {
 				} },
 			] },
 			{ heading: 'Maintenance', rows: [
-				{ name: 'Forget synced articles', desc: forgetDesc(), render: (st) => st
+				{ name: 'Check everything again', desc: forgetDesc(), render: (st) => st
 					.addButton((b) => {
-						b.setButtonText('Forget');
+						b.setButtonText('Start over');
 						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
-						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
+						b.onClick(async () => { await this.plugin.startOver(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
 		];
