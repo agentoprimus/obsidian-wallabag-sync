@@ -237,3 +237,13 @@ test('integration: real local Wallabag', { skip: !live }, async () => {
 	const plain = [...v.files.values()].find((t) => t.includes('Plain article'));
 	assert.match(plain ?? '', /> Hello world\.\n\nmy note/);
 });
+
+test('duplicate finder keeps the tracked note, else the oldest, and ignores single notes', async () => {
+	const { findDuplicates } = await import('../src/core/dupes');
+	const g = findDuplicates([
+		{ path: 'W/A.md', id: '1', mtime: 5 }, { path: 'W/A (1).md', id: '1', mtime: 1 },
+		{ path: 'W/B.md', id: '2', mtime: 3 }, { path: 'W/B (2).md', id: '2', mtime: 9 },
+		{ path: 'W/C.md', id: '3', mtime: 1 }, { path: 'W/x.md', id: '', mtime: 1 }, { path: 'W/y.md', id: '', mtime: 1 },
+	], { 1: { path: 'W/A.md' } });
+	assert.deepEqual(g.map((x) => [x.id, x.keep.path, x.copies.map((c) => c.path)]), [['1', 'W/A.md', ['W/A (1).md']], ['2', 'W/B.md', ['W/B (2).md']]]);
+});
