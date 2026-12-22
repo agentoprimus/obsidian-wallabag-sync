@@ -2,7 +2,6 @@ import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVe
 import { WallabagClient, WallabagError } from './core/api';
 import { parseTagList, scopeToQuery, syncEntries, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
-import { openDuplicateFinder } from './dupes-modal';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
 
 export default class WallabagSyncPlugin extends Plugin {
@@ -15,7 +14,6 @@ export default class WallabagSyncPlugin extends Plugin {
 		await this.loadSettings();
 		this.addSettingTab(new WallabagSettingTab(this.app, this));
 		this.addCommand({ id: 'sync', name: 'Sync articles', callback: () => this.sync() });
-		this.addCommand({ id: 'find-duplicates', name: 'Find duplicate notes', callback: () => openDuplicateFinder(this.app, this.settings.synced) });
 		this.addRibbonIcon('book-down', 'Sync Wallabag articles', () => this.sync());
 		this.addCommand({ id: 'archive-current', name: 'Archive this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { archive: 1 }, 'archived') });
 		this.addCommand({ id: 'star-current', name: 'Star this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { starred: 1 }, 'starred') });
