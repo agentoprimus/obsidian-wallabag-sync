@@ -49,7 +49,7 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 
 ## Setup
 1. In Wallabag: *API clients management* → *Create a new client*. Copy the client ID and secret.
-2. In Obsidian: *Settings → Wallabag Sync*: server URL (e.g. `https://app.wallabag.it`), client ID, client secret, username, password. Click **Test**.
+2. In Obsidian: *Settings → Wallabag Sync*: server URL (e.g. `https://app.wallabag.it`), client ID, client secret, username, password. Click **Test**. Tested with a self-hosted Wallabag 2.6.19, on desktop and in Obsidian's mobile emulation. Not yet tested on a real phone, or by me with app.wallabag.it: if something fails there, please open an issue.
 3. Run the command **Wallabag Sync: Sync articles** or click the ribbon icon.
 
 ## Template variables
