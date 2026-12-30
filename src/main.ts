@@ -1,8 +1,8 @@
 import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVersion, requestUrl, Setting, TFile, TFolder } from 'obsidian';
 import { WallabagClient, WallabagError } from './core/api';
-import { parseTagList, scopeToQuery, syncEntries, type SyncedRecord, type VaultPort } from './core/sync';
+import { entryUrls, isStillOurs, ownsNote, parseTagList, scopeToQuery, syncEntries, type SyncedRecord, type VaultPort } from './core/sync';
 import { hashText } from './core/text';
-import type { HttpFn } from './core/types';
+import type { HttpFn, WallabagEntry } from './core/types';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
 
 export default class WallabagSyncPlugin extends Plugin {
@@ -11,6 +11,9 @@ export default class WallabagSyncPlugin extends Plugin {
 	private unloaded = false;
 	private atStart: Record<string, SyncedRecord> = {}; // the records when the running sync started
 	private autoSyncTimer: number | null = null;
+	private later = 0; // a background sync put off while settings are typed
+	private insist = { path: '', at: 0 }; // "Discard my edits" was refused for this note; a second time in a row means the user is sure
+	settingsTyped = 0; // when a setting was last changed in the settings tab
 	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
 	async onload() {
@@ -20,20 +23,20 @@ export default class WallabagSyncPlugin extends Plugin {
 		this.addRibbonIcon('book-down', 'Sync Wallabag articles', () => this.sync());
 		this.addCommand({ id: 'archive-current', name: 'Archive this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { archive: 1 }, 'archived') });
 		this.addCommand({ id: 'star-current', name: 'Star this article in Wallabag', checkCallback: (checking) => this.entryCommand(checking, { starred: 1 }, 'starred') });
-		this.addCommand({ id: 'tag-current', name: 'Add tags to this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (id) => {
-			new TextPromptModal(this.app, 'Add tags in Wallabag', 'Comma-separated tags', 'Add', (v) => {
+		this.addCommand({ id: 'tag-current', name: 'Add tags to this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (e, client) => {
+			new TextPromptModal(this.app, `Add tags to "${e.title || e.url || `article ${e.id}`}" in Wallabag`, 'Comma-separated tags', 'Add', (v) => {
 				const tags = parseTagList(v);
 				if (!tags.length) return;
-				this.client().addTags(id, tags)
+				client.addTags(e.id, tags)
 					.then(() => new Notice(`Wallabag: added ${tags.join(', ')}.`))
-					.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
+					.catch((err: unknown) => new Notice('Wallabag: ' + (err as Error).message, 10000));
 			}).open();
 		}) });
-		this.addCommand({ id: 'delete-current', name: 'Delete this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (id) => {
-			new ConfirmModal(this.app, 'Delete in Wallabag?', 'The article is deleted on your Wallabag server. This note stays in your vault.', 'Delete', () => {
-				this.client().deleteEntry(id)
+		this.addCommand({ id: 'delete-current', name: 'Delete this article in Wallabag', checkCallback: (checking) => this.withEntry(checking, (e, client) => {
+			new ConfirmModal(this.app, 'Delete in Wallabag?', `"${e.title || e.url || `Article ${e.id}`}" is deleted on your Wallabag server. This note stays in your vault.`, 'Delete', () => {
+				client.deleteEntry(e.id)
 					.then(() => new Notice('Wallabag: article deleted. The note was kept.'))
-					.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
+					.catch((err: unknown) => new Notice('Wallabag: ' + (err as Error).message, 10000));
 			}).open();
 		}) });
 		this.addCommand({ id: 'discard-edits-current', name: 'Discard my edits and update this note from Wallabag', checkCallback: (checking) => {
@@ -54,6 +57,7 @@ export default class WallabagSyncPlugin extends Plugin {
 				if (r.pdf === oldPath) { r.pdf = f.path; changed = true; }
 				if (r.path === oldPath) { r.path = f.path; changed = true; }
 				else if (r.path.startsWith(oldPath + '/')) { r.path = f.path + r.path.slice(oldPath.length); changed = true; }
+				if (r.was === oldPath || r.was?.startsWith(oldPath + '/')) { r.was = f.path + r.was.slice(oldPath.length); changed = true; }
 			}
 			if (changed) void this.saveSettings();
 		}));
@@ -69,6 +73,7 @@ export default class WallabagSyncPlugin extends Plugin {
 
 	onunload() {
 		if (this.running) void this.saveSettings(); // the records so far
+		window.clearTimeout(this.later);
 		this.unloaded = true; // a running sync stops at the next link and no longer saves over newer settings
 	}
 
@@ -100,8 +105,9 @@ export default class WallabagSyncPlugin extends Plugin {
 		if (this.autoSyncTimer !== null) window.clearInterval(this.autoSyncTimer);
 		this.autoSyncTimer = null;
 		const min = this.settings.autoSyncMinutes;
+		if (!(min > 0)) window.clearTimeout(this.later);
 		if (min > 0) {
-			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, min * 60_000);
+			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, Math.min(min, 30_000) * 60_000); // longer timers overflow
 			this.registerInterval(this.autoSyncTimer);
 		}
 	}
@@ -241,18 +247,37 @@ export default class WallabagSyncPlugin extends Plugin {
 		const id = this.activeEntryId();
 		if (id === null) return false;
 		if (!checking) {
-			this.client().updateEntry(id, changes)
+			const client = this.client();
+			this.articleOfNote(id, client).then(() => client.updateEntry(id, changes))
 				.then(() => new Notice(`Wallabag: article ${label}.`))
 				.catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
 		}
 		return true;
 	}
 
-	private withEntry(checking: boolean, run: (id: number) => void): boolean {
+	private withEntry(checking: boolean, run: (e: WallabagEntry, client: WallabagClient) => void): boolean {
 		const id = this.activeEntryId();
 		if (id === null) return false;
-		if (!checking) run(id);
+		if (!checking) {
+			const client = this.client(); // the same server for the check and the change
+			this.articleOfNote(id, client).then((e) => run(e, client)).catch((e: unknown) => new Notice('Wallabag: ' + (e as Error).message, 10000));
+		}
 		return true;
+	}
+
+	/** The article the active note is about. After a move to another server the same id is a different article: never touch that one. */
+	private async articleOfNote(id: number, client: WallabagClient): Promise<WallabagEntry> {
+		const f = this.app.workspace.getActiveFile(), rec = this.settings.synced[String(id)];
+		const text = f ? await this.app.vault.read(f) : '';
+		const e = await client.getEntry(id), urls = entryUrls(e, this.settings.serverUrl);
+		if (f && rec?.path === f.path) {
+			if (rec.created) {
+				const template = await this.noteTemplate().catch(() => '');
+				if (rec.created === (e.created_at ?? '').slice(0, 19) && isStillOurs(text, rec, template, id)) return e;
+			} else if (ownsNote(text, id, urls)) return e; // recorded before 0.8.0, and no url in the note that says otherwise
+		}
+		if (ownsNote(text, id, urls, true)) return e;
+		throw new WallabagError(`article ${id} on the server is "${e.title || e.url || ''}", and this note does not seem to belong to it. Nothing was changed.`);
 	}
 
 	/** Save progress during a long sync, at most every 30 s: Obsidian empties data.json before rewriting it, so if the app is
@@ -266,6 +291,10 @@ export default class WallabagSyncPlugin extends Plugin {
 
 	async sync(quiet = false, discard?: { id: number; path: string }) {
 		if (this.running) { if (!quiet) new Notice('Wallabag: a sync is already running.'); return; }
+		// Not while settings are being typed: a half-typed address must not get the password, and a half-typed folder no notes.
+		if (this.unloaded) return;
+		const wait = quiet ? this.settingsTyped + 60_000 - Date.now() : 0;
+		if (wait > 0) { window.clearTimeout(this.later); this.later = window.setTimeout(() => { void this.sync(true); }, wait); return; }
 		this.running = true;
 		this.lastCheckpoint = Date.now();
 		this.atStart = { ...this.settings.synced };
@@ -286,13 +315,14 @@ export default class WallabagSyncPlugin extends Plugin {
 				noteTemplate, tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
 				exportPdf: s.exportPdf, pdfFolder: s.pdfFolder,
 			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => client.exportPdf(id), () => this.checkpoint(),
-			() => this.unloaded, discard?.path);
+			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000);
+			if (discard) this.insist = { path: r.errors.some((e) => e.includes('run the command again')) ? discard.path : '', at: Date.now() };
 			if (this.unloaded) { notice?.hide(); return; }
 			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Wallabag but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.moved || r.kept || r.errors.length) new Notice(msg, 8000);
-			this.lastQuietError = '';
+			if (!quiet || r.created || r.updated || r.moved || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(discard && r.errors[0] ? `Wallabag: ${r.errors[0]}` : msg, 8000);
+			this.lastQuietError = r.errors.join('\n');
 		} catch (e) {
 			notice?.hide();
 			const m = e instanceof WallabagError ? e.message : 'unexpected error, see console';

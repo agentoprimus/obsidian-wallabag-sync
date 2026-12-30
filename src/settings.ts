@@ -67,7 +67,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 	/** One definition of every setting, used by both the settings search API (Obsidian 1.13+) and display() (older versions). */
 	private sections(): Section[] {
 		const s = this.plugin.settings;
-		const save = async () => this.plugin.saveSettings();
+		const save = async () => { this.plugin.settingsTyped = Date.now(); await this.plugin.saveSettings(); };
 		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. After this, the next sync checks every article again: notes you deleted are created again, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [
@@ -91,7 +91,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'Articles', render: (st) => st.addDropdown((d) => d
 					.addOptions({ all: 'All', unread: 'Unread only', archived: 'Archived only', starred: 'Starred only' })
 					.setValue(s.scope).onChange(async (v) => { s.scope = v as Scope; await save(); })) },
-				{ name: 'Only articles from the last N days', desc: '0 = all, including articles saved before you installed the plugin.', render: (st) => st
+				{ name: 'Only articles from the last N days', desc: '0 = all, including articles saved before you installed the plugin. With a number, new annotations on articles that have not changed for longer than that are not fetched: Wallabag does not count an annotation as a change.', render: (st) => st
 					.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); })) },
 				{ name: 'Only articles with annotations', render: (st) => st.addToggle((t) => t.setValue(s.onlyWithAnnotations).onChange(async (v) => { s.onlyWithAnnotations = v; await save(); })) },
 				{ name: 'Only articles with these tags', desc: 'Comma-separated. Empty = no tag restriction.', render: (st) => st

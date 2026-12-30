@@ -12,7 +12,7 @@ Written from scratch as a maintained replacement for the archived community plug
 
 ## Features
 - Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
-- **Keep my note** (default: a note is created once and not changed afterwards) or **Update the note** when the article changes in Wallabag, including new, edited or deleted annotations.
+- **Keep my note** (default: a note is created once and not changed afterwards) or **Update the note** when the article changes in Wallabag, including new, edited or deleted annotations. (With **Only articles from the last N days**, annotations on articles that have not changed for longer than that are not fetched, because Wallabag does not count an annotation as a change. Set it to 0 to get them all.)
 - **Your edits are safe in both modes.** Once you change a note, the plugin leaves its text alone and tells you when the article has changed in Wallabag. To take over the new version, run **Discard my edits and update this note from Wallabag** on that note. (Versions before 0.8.0 did overwrite edited notes in "Update the note" mode.)
 - Move or rename notes as you like. Notes you delete are not created again, unless you use **Check everything again** in the settings.
 - If you sync your vault between devices, sync the plugin settings too (`data.json`, see Privacy below); otherwise a note updated on one device can look edited on another and is then left alone.

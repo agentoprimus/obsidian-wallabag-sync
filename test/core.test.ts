@@ -145,12 +145,13 @@ test('move notes: archiving moves unread/ -> archived/, keeps edits, respects de
 	const v = memVault(); const synced: Record<string, SyncedRecord> = {};
 	const st = settings({ folder: 'W/{{status}}', moveNotes: true });
 	await syncEntries([entry({ id: 1 }), entry({ id: 2, title: 'Gone' })], st, synced, v, 'https://w', md);
-	v.files.set('W/unread/T x.md', 'my edits');
+	const mine = v.files.get('W/unread/T x.md')! + 'my edits';
+	v.files.set('W/unread/T x.md', mine);
 	v.files.delete('W/unread/Gone.md'); // user deleted this note
 	const later = { is_archived: 1, updated_at: '2026-12-05T00:00:00+0000' };
 	const r = await syncEntries([entry({ id: 1, ...later }), entry({ id: 2, title: 'Gone', ...later })], st, synced, v, 'https://w', md);
 	assert.equal(r.moved, 1);
-	assert.equal(v.files.get('W/archived/T x.md'), 'my edits'); // create-once: moved, not rewritten
+	assert.equal(v.files.get('W/archived/T x.md'), mine); // create-once: moved, not rewritten
 	assert.ok(!v.files.has('W/unread/T x.md') && !v.files.has('W/archived/Gone.md'));
 	assert.equal(synced['1'].path, 'W/archived/T x.md');
 	const v2 = memVault(); const s2: Record<string, SyncedRecord> = {};
@@ -275,7 +276,7 @@ test('edited notes are never overwritten; undoing the edit or the discard comman
 	v.files.set(P, v.files.get(P)! + 'edit 2');
 	v.files.set('Other.md', '---\nwallabag_id: 7\n---\nmy essay'); // no url: not certainly this article's note
 	assert.match((await run(v, s, [entry()], upd, 'Other.md')).errors[0], /does not belong/);
-	assert.match((await run(v, s, [entry({ content: null })], upd, P)).errors[0], /would be lost/);
+	assert.match((await run(v, s, [entry({ content: null })], upd, P)).errors[0], /could be lost/);
 	assert.match(v.files.get(P)!, /edit 2$/);
 	assert.equal((await run(v, s, [a], upd, P)).updated, 1);
 	assert.doesNotMatch(v.files.get(P)!, /edit 2/);
@@ -383,4 +384,84 @@ test('client: an answer that is not from Wallabag and an error page instead of a
 	const c = new WallabagClient(async () => ({ status: 200, json: null, arrayBuffer: new TextEncoder().encode('<html>').buffer as ArrayBuffer }), creds, tok, () => {});
 	await assert.rejects(c.listEntries(), /not a Wallabag article list/);
 	await assert.rejects(c.exportPdf(1), /did not return a PDF/);
+});
+
+test('review 12-30: a file that took the place of a deleted note is not moved, and gets no second record', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, st = settings({ folder: 'W/{{status}}', moveNotes: true });
+	const later = { is_archived: 1, updated_at: '2026-12-05T00:00:00+0000' };
+	await syncEntries([entry({ id: 1 })], st, s, v, 'https://w', md);
+	v.files.set('W/unread/T x.md', 'my own note'); // deleted and replaced while Obsidian was closed
+	const r = await syncEntries([entry({ id: 1, ...later })], st, s, v, 'https://w', md);
+	assert.deepEqual([r.moved, v.files.get('W/unread/T x.md')], [0, 'my own note']);
+	const w = memVault(), t: Record<string, SyncedRecord> = {};
+	await syncEntries([entry({ id: 1 })], st, t, w, 'https://w', md);
+	const text = w.files.get('W/unread/T x.md')!;
+	w.files.clear();
+	await syncEntries([entry({ id: 2 }), entry({ id: 1 })], st, t, w, 'https://w', md); // another article with the same title
+	assert.deepEqual([t['1'].path, t['2'].path, w.files.size], ['', 'W/unread/T x.md', 1]);
+	const u = memVault(), x: Record<string, SyncedRecord> = {};
+	await syncEntries([entry({ id: 1 })], st, x, u, 'https://w', md);
+	u.files.clear(); // the note has not arrived from the other device yet
+	await syncEntries([entry({ id: 1 })], st, x, u, 'https://w', md);
+	assert.equal(u.files.size, 0);
+	u.files.set('W/unread/T x.md', text);
+	const back = await syncEntries([entry({ id: 1, ...later })], st, x, u, 'https://w', md);
+	assert.deepEqual([back.moved, x['1'].path, x['1'].was], [1, 'W/archived/T x.md', undefined]);
+});
+
+test('review 12-30: discarding edits never drops article text we have no record of', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await run(v, s, [entry()]);
+	delete s['7'].text; // written by an older version
+	const before = v.files.get(P);
+	assert.match((await run(v, s, [entry({ content: null })], upd, P)).errors[0], /could be lost/);
+	assert.equal(v.files.get(P), before);
+});
+
+test('review 12-30: titles never make hidden files', () => {
+	for (const t of ['... .NET tips', '. .a', ' .b']) assert.doesNotMatch(sanitizeFileName(t), /^\./);
+	assert.equal(sanitizeFileName('... .NET tips'), 'NET tips');
+});
+
+test('second review: templates without an id keep the path; a foreign file is never replaced by "Discard my edits"', async () => {
+	const own = { ...upd, noteTemplate: '# {{title}}\n{{content}}' };
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await run(v, s, [entry()], own);
+	v.files.set(P, v.files.get(P)! + 'mine');
+	const all = new Map(v.files);
+	v.files.clear();
+	await run(v, s, [entry()], own); // the folder is missing during one sync
+	assert.equal(s['7'].path, P);
+	for (const [k, t] of all) v.files.set(k, t);
+	assert.equal((await run(v, s, [entry()], own, P)).updated, 1);
+	const w = memVault(), t: Record<string, SyncedRecord> = {};
+	await run(w, t, [entry()]);
+	w.files.set(P, 'my own essay'); // took the deleted note's name while Obsidian was closed
+	assert.match((await run(w, t, [entry()], upd, P)).errors[0], /does not belong/);
+	assert.equal(w.files.get(P), 'my own essay');
+});
+
+test('second review: the date of the sync does not move notes, the status does', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {}, st = settings({ folder: 'W (a+b)/{{status}}/{{synced_date}}', moveNotes: true });
+	await syncEntries([entry()], st, s, v, 'https://w', md);
+	const [p, text] = [...v.files][0]!, old = p.replace(/\d{4}-\d\d-\d\d/, '2025-01-02');
+	v.files.delete(p); v.files.set(old, text); s['7'] = { ...s['7'], path: old, dir: old.slice(0, old.lastIndexOf('/')) };
+	assert.equal((await syncEntries([entry()], st, s, v, 'https://w', md)).moved, 0);
+	assert.equal((await syncEntries([entry({ is_archived: 1, updated_at: '2026-12-05T00:00:00+0000' })], st, s, v, 'https://w', md)).moved, 1);
+	assert.match([...v.files.keys()][0]!, /^W \(a\+b\)\/archived\//);
+});
+
+test('third review: an old record is not tied to another server\'s article; text from an earlier template is not dropped at once', async () => {
+	const v = memVault(), s: Record<string, SyncedRecord> = {};
+	await run(v, s, [entry()]);
+	const text = v.files.get(P)!;
+	delete s['7'].created; // record from before 0.8.0
+	const other = entry({ title: 'Other', url: 'https://new.example/y', given_url: undefined, created_at: '2026-12-20T10:00:00+0000', updated_at: '2026-12-20T10:00:00+0000' });
+	await run(v, s, [other]);
+	assert.deepEqual([s['7'].created, v.files.get(P), v.files.size], [undefined, text, 1]);
+	assert.match((await run(v, s, [other], upd, P)).errors[0], /does not belong/);
+	const w = memVault(), t: Record<string, SyncedRecord> = {}, bare = { ...upd, noteTemplate: '---\nwallabag_id: {{id}}\nurl: {{url_yaml}}\n---\n{{title}}' };
+	await run(w, t, [entry()]);
+	assert.match((await run(w, t, [entry({ content: null })], bare, P)).errors[0], /could be lost.*run the command again/);
+	assert.equal((await syncEntries([entry({ content: null })], bare, t, w, 'https://w', md, undefined, undefined, undefined, P, true)).updated, 1);
 });
