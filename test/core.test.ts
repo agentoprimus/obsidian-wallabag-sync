@@ -465,3 +465,123 @@ test('third review: an old record is not tied to another server\'s article; text
 	assert.match((await run(w, t, [entry({ content: null })], bare, P)).errors[0], /could be lost.*run the command again/);
 	assert.equal((await syncEntries([entry({ content: null })], bare, t, w, 'https://w', md, undefined, undefined, undefined, P, true)).updated, 1);
 });
+
+// Pictures in the vault (the picture code itself is tested in the Linkwarden plugin, which has the same file)
+import { pictureCode } from '../src/core/pictures';
+
+const PIC = 'https://x.org/harbour.png', GONE = 'https://x.org/gone.png';
+const picHtml = `<p>Hi <img src="${PIC}"> <img src="${GONE}"></p>`;
+const picMd = (h: string) => h.replace(/<img src="([^"]*)">/g, '![p]($1)').replace(/<[^>]+>/g, '').trim();
+function picPort(onSave?: () => void) {
+	const names = new Map<string, string>(), loads: string[] = [], png = new Uint8Array(200);
+	png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	return { names, loads, find: (c: string) => names.get(c) ?? null, load: async (u: string) => { loads.push(u); return u === PIC ? png.buffer : null; },
+		save: async (n: string) => { onSave?.(); names.set(pictureCode(n) as string, n); return n; } };
+}
+const picSync = (version: number, savePictures: boolean, updateMode: 'update' | 'create-once', rec: Record<string, SyncedRecord>, v: ReturnType<typeof memVault>, p: ReturnType<typeof picPort>, stop?: () => boolean) =>
+	syncEntries([entry({ content: picHtml + (version > 1 ? '<p>second version</p>' : ''), updated_at: `2026-12-0${version}T10:00:00+0000` })], settings({ savePictures, updateMode }), rec, v, 'https://w', picMd, undefined, undefined, stop, undefined, false, p);
+const firstNote = (f: Map<string, string>) => [...f.values()][0] as string;
+
+test('pictures: saved, linked, kept through an update, also after they were moved', async () => {
+	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
+	const r = await picSync(1, true, 'update', rec, v, p);
+	assert.deepEqual([r.created, r.pictures, r.picturesFailed, r.errors.length], [1, 1, 1, 0]);
+	const name = [...p.names.values()][0] as string, path = [...v.files.keys()][0] as string;
+	assert.ok(firstNote(v.files).includes(`![p](${name}) ![p](${GONE})`), firstNote(v.files));
+	assert.equal((await picSync(1, true, 'update', rec, v, p)).skipped, 1);
+	assert.equal(p.loads.length, 2, 'nothing is loaded for an unchanged article');
+	v.files.set(path, firstNote(v.files).replace(`](${name})`, `](<My files/${name}>)`));
+	const r2 = await picSync(2, true, 'update', rec, v, p);
+	assert.deepEqual([r2.updated, r2.kept], [1, 0]);
+	assert.ok(firstNote(v.files).includes('second version') && firstNote(v.files).includes(name));
+	assert.equal(p.loads.filter((u) => u === PIC).length, 1);
+});
+
+test('pictures: nothing is loaded when off, for edited notes, or for existing notes with "keep my note"', async () => {
+	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
+	await picSync(1, false, 'update', rec, v, p);
+	await picSync(2, true, 'create-once', rec, v, p);
+	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + '\nmy words';
+	v.files.set(path, mine);
+	assert.equal((await picSync(2, true, 'update', rec, v, p)).kept, 1);
+	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
+});
+
+test('pictures: switched on for existing notes, off again, and records lost in between', async () => {
+	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
+	await picSync(1, false, 'update', rec, v, p);
+	assert.equal((await picSync(1, true, 'update', rec, v, p)).updated, 1);
+	for (const k of Object.keys(rec)) delete rec[k];
+	assert.equal((await picSync(1, true, 'update', rec, v, p)).kept, 0);
+	assert.equal((await picSync(1, false, 'update', rec, v, p)).updated, 1);
+	for (const k of Object.keys(rec)) delete rec[k];
+	assert.equal((await picSync(1, true, 'update', rec, v, p)).updated, 1);
+	assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/);
+});
+
+test('pictures: edited or stopped while they are loaded', async () => {
+	for (const what of ['edit', 'stop']) {
+		const v = memVault(), rec: Record<string, SyncedRecord> = {}; let stop = false, hit = 0;
+		const p = picPort(() => { hit++; const [k, t] = [...v.files][0] as [string, string]; if (what === 'edit') v.files.set(k, t + 'my words'); else stop = true; });
+		assert.equal((await picSync(1, true, 'update', rec, v, p, () => stop)).created, 1);
+		assert.equal(hit, 1);
+		const r = await picSync(1, true, 'update', rec, v, p);
+		if (what === 'edit') assert.ok(r.updated === 0 && firstNote(v.files).endsWith('my words'));
+		else assert.ok(r.pictures === 0 && /-pic/.test(firstNote(v.files)));
+	}
+});
+
+test('review: a PDF is saved once, also when the sync is switched off while pictures are loaded', async () => {
+	const v = memVault(), rec: Record<string, SyncedRecord> = {}, pdf = async () => new ArrayBuffer(9); let stop = false;
+	const go = (n: number, p: ReturnType<typeof picPort>) => syncEntries([entry({ content: picHtml + n, updated_at: `2026-12-0${n}T10:00:00+0000` })], settings({ savePictures: true, updateMode: 'update', exportPdf: true, noteTemplate: n > 1 ? '{{id}} {{content}} {{pdf_link}}' : '' }), rec, v, 'https://w', picMd, pdf, undefined, () => stop, undefined, false, p);
+	await syncEntries([entry({ content: 'x' })], settings({ updateMode: 'update' }), rec, v, 'https://w', picMd);
+	for (let n = 2; n < 6; n++) { stop = false; await go(n, picPort(() => { stop = true; })); }
+	stop = false; await go(6, picPort());
+	assert.deepEqual([v.bins.size, v.files.size], [1, 1]);
+});
+
+test('pictures: a site that was down is asked again later, five times at most; a picture that is not there is not', async () => {
+	for (const mode of ['update', 'create-once'] as const) {
+		const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {}, now = Date.now; let down = true, asked = 0, hours = 0;
+		const load = p.load; p.load = async (u: string) => { if (u === PIC) { asked++; if (down) throw new Error('down'); } return load(u); };
+		Date.now = () => now() + hours * 3_600_000;
+		try {
+			await picSync(1, true, mode, rec, v, p);
+			await picSync(1, true, mode, rec, v, p); assert.equal(asked, 1, 'not at once');
+			for (let i = 0; i < 9; i++) { hours += 20; await picSync(1, true, mode, rec, v, p); }
+			assert.equal(asked, 5);
+			for (const k of Object.keys(rec)) rec[k]!.pics = [1, 0];
+			down = false; const r = await picSync(1, true, mode, rec, v, p);
+			assert.deepEqual([asked, r.pictures, p.loads.filter((u) => u === GONE).length <= 7], [6, 1, true]);
+			assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/);
+			assert.equal(Object.values(rec)[0]!.pics, undefined);
+			const r2 = await picSync(1, true, mode, rec, v, p); assert.deepEqual([asked, r2.kept, r2.updated], [6, 0, 0]);
+			if (mode === 'update') assert.equal((await picSync(2, true, mode, rec, v, p)).updated, 1);
+		} finally { Date.now = now; }
+	}
+});
+
+test('pictures: none for a template without the article text; an edited note is not touched by a late picture', async () => {
+	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
+	const load = p.load; p.load = async () => { throw new Error('down'); };
+	await picSync(1, true, 'create-once', rec, v, p);
+	p.load = load; for (const k of Object.keys(rec)) rec[k]!.pics = [0, 0];
+	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + 'mine'; v.files.set(path, mine);
+	await picSync(1, true, 'create-once', rec, v, p);
+	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
+	await syncEntries([entry({ content: picHtml })], settings({ savePictures: true, noteTemplate: '{{title}}' }), {}, memVault(), 'https://w', picMd, undefined, undefined, undefined, undefined, false, p);
+	assert.equal(p.loads.length, 0);
+});
+
+test('review 2: late pictures also when the article is no longer in the list, and after the records were lost', async () => {
+	for (const lost of [false, true]) {
+		const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {}, load = p.load;
+		p.load = async () => { throw new Error('down'); };
+		await picSync(1, true, 'create-once', rec, v, p);
+		p.load = load;
+		if (lost) { for (const k of Object.keys(rec)) delete rec[k]; await picSync(1, true, 'create-once', rec, v, p); }
+		else { for (const k of Object.keys(rec)) rec[k]!.pics = [1, 0]; await syncEntries([], settings({ savePictures: true }), rec, v, 'https://w', picMd, undefined, undefined, undefined, undefined, false, p); }
+		assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/, String(lost));
+		assert.equal(v.files.size, 1);
+	}
+});

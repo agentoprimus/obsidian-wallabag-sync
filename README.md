@@ -13,6 +13,7 @@ Written from scratch as a maintained replacement for the archived community plug
 ## Features
 - Choose what to sync: all, unread, archived or starred articles; optionally only the last N days. Older articles are included (not only ones saved after setup).
 - **Keep my note** (default: a note is created once and not changed afterwards) or **Update the note** when the article changes in Wallabag, including new, edited or deleted annotations. (With **Only articles from the last N days**, annotations on articles that have not changed for longer than that are not fetched, because Wallabag does not count an annotation as a change. Set it to 0 to get them all.)
+- Optional: **save pictures in the vault** (off by default). The pictures in a note become files where Obsidian keeps your attachments, so they are there offline and after the website is gone. The note keeps updating, also after you move the pictures. What can't be loaded keeps its web address. Use this instead of another picture downloader: those change the links in the note, and the plugin then takes the note for edited by you and no longer updates it. Pictures are not deleted when you delete a note.
 - **Your edits are safe in both modes.** Once you change a note, the plugin leaves its text alone and tells you when the article has changed in Wallabag. To take over the new version, run **Discard my edits and update this note from Wallabag** on that note. (Versions before 0.8.0 did overwrite edited notes in "Update the note" mode.)
 - Move or rename notes as you like. Notes you delete are not created again, unless you use **Check everything again** in the settings.
 - If you sync your vault between devices, sync the plugin settings too (`data.json`, see Privacy below); otherwise a note updated on one device can look edited on another and is then left alone.
@@ -56,7 +57,7 @@ If you used huseyz/obsidian-wallabag or its quantumgardener fork (both archived)
 `title`, `url`, `wallabag_link`, `domain`, `authors`, `authors_links`, `tags`, `tag_labels`, `created_date`, `created_year`, `created_month`, `status`, `first_tag`, `published_date`, `archived_date`, `updated_at`, `reading_time`, `is_archived`, `is_starred`, `language`, `preview_picture`, `annotations`, `content`, `content_html`, `id`, `synced_date`, `pdf_link` (an Obsidian link to the PDF, empty unless PDF saving is on), `pdf_path`. Inside front matter use the quoted variants `title_yaml`, `url_yaml`, `wallabag_link_yaml`, `authors_yaml`, `tags_yaml`.
 
 ## Privacy and network use
-- The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers.
+- The plugin only connects to the Wallabag server you enter. No telemetry, no analytics, no other servers. If you switch on **Save pictures in the vault**, it also loads the pictures from the websites they are on, without your login; those sites see your IP address, as when you open the note.
 - Your Wallabag client secret and password are stored in this plugin's settings file (`.obsidian/plugins/wallabag-sync/data.json`) in your vault, like other Obsidian plugin settings. Don't sync that file to places you don't trust.
 
 ## Who made this

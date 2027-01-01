@@ -2,6 +2,7 @@
 import type { WallabagEntry } from './types';
 import { annotationsMarkdown, entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
 import { WallabagError } from './api';
+import { findPictures, PictureSaver, sameEitherWay, isDue, type Pending, type PicturePort } from './pictures';
 import { hashText, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type Scope = 'unread' | 'archived' | 'starred' | 'all';
@@ -18,6 +19,7 @@ export interface SyncSettings {
 	fileNameTemplate: string;
 	noteTemplate: string;
 	tagPrefix: string;
+	savePictures?: boolean; // save the pictures of the notes in the vault
 	moveNotes?: boolean; // templated folder: move an existing note when its folder changes (e.g. unread -> archived)
 	exportPdf?: boolean; // save Wallabag's PDF export next to each new note (old plugin's "Export as PDF")
 	pdfFolder?: string; // where PDFs go; empty = the note's folder
@@ -31,6 +33,7 @@ export interface SyncedRecord {
 	signature?: string; // updated_at + annotations + output settings: changes when any of them changes
 	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
 	created?: string; // the entry's creation time: after a move to another server the same id is a different article
+	pics?: Pending; // pictures are missing that may come later
 	kept?: string; // signature of the change we did not apply because the user edited the note
 	dir?: string; // the folder we chose; a note that is somewhere else was moved by the user and stays there
 	pdf?: string; // the PDF we saved for it
@@ -56,6 +59,8 @@ export interface SyncResult {
 	updated: number;
 	skipped: number;
 	moved: number;
+	pictures?: number; // saved in the vault
+	picturesFailed?: number;
 	kept: number; // changed in Wallabag, but the user edited the note
 	pdfs?: number;
 	errors: string[];
@@ -97,8 +102,8 @@ function joinPath(folder: string, name: string): string {
 }
 
 /** Short stable hash (djb2) of the settings that change a note's text. */
-export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix'>): string {
-	const str = `${s.noteTemplate}\u0000${s.tagPrefix}`;
+export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix' | 'savePictures'>): string {
+	const str = `${s.noteTemplate}\u0000${s.tagPrefix}${s.savePictures ? '\u0000pictures' : ''}`; // nothing added when off: existing notes keep their signature
 	let h = 5381;
 	for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
 	return h.toString(36);
@@ -191,6 +196,22 @@ const sameButSyncDate = (folder: string, pattern: string) => pattern.includes(AN
 const ELSEWHERE = '?'; // as a record's dir: the user chose the note's place
 const CHECKPOINT_EVERY = 25;
 
+/** Pictures that could not be loaded earlier: another try, unless the user has edited the note. null = the plugin was switched off. */
+async function latePictures(rec: SyncedRecord, vault: VaultPort, pictures: PictureSaver, article: string | null, cancelled?: () => boolean): Promise<SyncedRecord | null> {
+	const old = await vault.read(rec.path);
+	if (hashText(old) !== rec.hash) return { ...rec, pics: undefined };
+	const text = await pictures.localize(old, rec.path, article);
+	if (cancelled?.()) return null;
+	stillThere(vault, rec.path);
+	if (text !== old && !(await vault.replace(rec.path, text, rec.hash))) return { ...rec, pics: undefined };
+	const now: SyncedRecord = { ...rec, hash: hashText(text), pics: pictures.pending(rec.pics) };
+	return now;
+}
+
+function stillThere(vault: VaultPort, path: string): void {
+	if (!vault.isNote(path)) throw new Error('the note was moved or deleted while its pictures were loaded; the next sync goes on');
+}
+
 export async function syncEntries(
 	entries: WallabagEntry[],
 	settings: SyncSettings,
@@ -202,9 +223,19 @@ export async function syncEntries(
 	onCheckpoint?: () => Promise<void>, // called every 25 changes, so an interrupted sync keeps its records
 	cancelled?: () => boolean, // the plugin was switched off
 	discardEditsIn?: string, // the user asked to replace this note, edits included; entries must hold only its article
-	discardAnyway = false // also if we cannot tell whether article text is lost
+	discardAnyway = false, // also if we cannot tell whether article text is lost
+	picturePort?: PicturePort
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, moved: 0, kept: 0, pdfs: 0, errors: [] };
+	const pictures = settings.savePictures && picturePort ? new PictureSaver(picturePort, serverUrl, cancelled) : null;
+	const seen = new Set<string>();
+	const sameNote = (a: string, b: string, date: string) => (pictures ? sameText(sameEitherWay(a), sameEitherWay(b), date) : sameText(a, b, date));
+	/** "Keep my note", and the record was lost, for example because the app was closed during a sync: pictures may still be missing. */
+	const asFound = async (path: string, vars: Record<string, string>): Promise<Partial<SyncedRecord>> => {
+		const text = pictures ? await vault.read(path) : '';
+		return findPictures(text).length && sameNote(text, noteText({ ...vars, synced_date: MARK }, settings.noteTemplate), MARK) ? { hash: hashText(text), pics: [0, 0] } : {};
+	};
+	const known = (t: string) => (pictures ? pictures.known(t) : t); // with the pictures that are here already
 	const templated = settings.folder.includes('{{');
 	const force = discardEditsIn !== undefined;
 	const keep = settings.updateMode === 'create-once';
@@ -218,6 +249,7 @@ export async function syncEntries(
 		if (cancelled?.()) break;
 		try {
 			const id = String(e.id), urls = entryUrls(e, serverUrl), created = (e.created_at ?? '').slice(0, 19); // without the time zone
+			seen.add(id);
 			let prev: SyncedRecord | undefined = synced[id];
 			// Same id but another creation time: the user moved to another Wallabag server. Leave the old note alone.
 			const otherEntry = !!prev?.created && !!created && prev.created !== created;
@@ -269,6 +301,11 @@ export async function syncEntries(
 				if (splitPath(prev.path)[0] === target && prev.dir !== target) prev = { ...prev, dir: target };
 				synced[id] = prev;
 			}
+			if (prev?.hash && pictures && !force && isDue(prev.pics)) {
+				const now = await latePictures(prev, vault, pictures, e.url ?? '', cancelled);
+				if (!now) break;
+				prev = synced[id] = now;
+			}
 			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
 			const sig = signature(e, outKey);
 			let current = '', edited = false;
@@ -307,7 +344,8 @@ export async function syncEntries(
 					path = prev.path;
 					dir = prev.dir ?? dir;
 					if (keep) {
-						synced[id] = { path, updatedAt: e.updated_at, created, dir };
+						synced[id] = { path, updatedAt: e.updated_at, created, dir, ...await asFound(path, vars) };
+						seen.delete(id); // missing pictures: in the last pass
 						r.skipped++;
 						await checkpoint();
 						continue;
@@ -342,7 +380,7 @@ export async function syncEntries(
 						const old = { ...now, status: archived ? 'archived' : 'unread', is_archived: String(archived), is_starred: String(starred), updated_at: prev.updatedAt || (now.updated_at ?? '') };
 						variants.push(old, { ...old, archived_date: '' });
 					}
-					same = variants.some((v) => sameText(current, noteText({ ...v, synced_date: MARK }, settings.noteTemplate), MARK));
+					same = variants.some((v) => sameNote(current, noteText({ ...v, synced_date: MARK }, settings.noteTemplate), MARK));
 				}
 				if (!same) {
 					// Without a hash we can't tell what changed; stay quiet only if it is surely nothing in Wallabag.
@@ -352,6 +390,13 @@ export async function syncEntries(
 				}
 			}
 			if (cancelled?.()) break;
+			let pics = prev?.pics;
+			if (pictures && prev) { // before anything is written
+				await pictures.localize(noteText(vars, settings.noteTemplate), path, e.url ?? '');
+				if (cancelled?.()) break;
+				stillThere(vault, path);
+				pics = pictures.pending();
+			}
 			if (pdf && !havePdf && fetchPdf && vault.createBinary) {
 				try {
 					const data = await fetchPdf(e.id);
@@ -361,6 +406,7 @@ export async function syncEntries(
 					await vault.createBinary(pdf, data);
 					r.pdfs = (r.pdfs ?? 0) + 1;
 					setPdf(pdf);
+					if (prev) prev = synced[id] = { ...prev, pdf }; // whatever happens next
 				} catch (err) {
 					// Several in a row without an answer: the server is the problem, so stop. The next sync goes on from here.
 					if (err instanceof WallabagError && (err.status === undefined || err.status === 401) && ++noAnswer >= 3) throw err;
@@ -369,14 +415,23 @@ export async function syncEntries(
 					r.errors.push(`#${e.id} ${e.title}: PDF: ${(err as Error).message}`);
 				}
 			}
-			const text = noteText(vars, settings.noteTemplate);
-			const record: SyncedRecord = { path, updatedAt: e.updated_at, signature: sig, hash: hashText(text), created, dir, text: !!vars.content };
+			const text = known(noteText(vars, settings.noteTemplate));
+			const record: SyncedRecord = { path, updatedAt: e.updated_at, signature: sig, hash: hashText(text), created, dir, text: !!vars.content, ...(pics ? { pics } : {}) };
 			if (pdf || prev?.pdf) record.pdf = pdf || prev?.pdf;
 			if (cancelled?.()) break;
 			if (!prev) {
 				await vault.create(path, text);
+				if (pictures) {
+					// Only now, because Obsidian can place attachments next to a note only when the note is there.
+					synced[id] = { ...record, pics: [0, 0] }; // interrupted: the next sync goes on
+					const full = await pictures.localize(text, path, e.url ?? '');
+					if (cancelled?.()) { r.created++; break; }
+					stillThere(vault, path);
+					if (full === text || await vault.replace(path, full, hashText(text))) { record.hash = hashText(full); record.pics = pictures.pending(); }
+					else record.kept = sig; // the user was faster
+				}
 				r.created++;
-			} else if (!force && sameText(current, noteText({ ...vars, synced_date: MARK }, settings.noteTemplate), MARK)) { // at most the date of the sync differs: nothing to write
+			} else if (!force && sameText(current, known(noteText({ ...vars, synced_date: MARK }, settings.noteTemplate)), MARK)) { // at most the date of the sync differs: nothing to write
 				record.hash = hashText(current);
 				r.skipped++;
 			} else if (await vault.replace(path, text, hashText(current))) {
@@ -393,5 +448,17 @@ export async function syncEntries(
 			r.errors.push(`#${e.id} ${e.title}: ${(err as Error).message}`);
 		}
 	}
+	// Pictures of notes whose article was not in the list this time, for example because it is no longer starred.
+	if (pictures && !force) for (const id of Object.keys(synced)) {
+		if (cancelled?.()) break;
+		const rec = synced[id];
+		if (!rec || seen.has(id) || !rec.hash || !rec.path || !isDue(rec.pics) || !vault.isNote(rec.path)) continue;
+		try {
+			const now = await latePictures(rec, vault, pictures, null, cancelled);
+			if (now && synced[id] === rec) synced[id] = now; // not over a newer record from another device
+		} catch (err) { r.errors.push(`${rec.path}: ${(err as Error).message}`); }
+	}
+	r.pictures = pictures?.saved;
+	r.picturesFailed = pictures?.failed;
 	return r;
 }

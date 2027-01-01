@@ -2,6 +2,7 @@ import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVe
 import { WallabagClient, WallabagError } from './core/api';
 import { entryUrls, isStillOurs, ownsNote, parseTagList, scopeToQuery, syncEntries, type SyncedRecord, type VaultPort } from './core/sync';
 import { hashText } from './core/text';
+import { picturePort } from './picture-port';
 import type { HttpFn, WallabagEntry } from './core/types';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
 
@@ -312,13 +313,13 @@ export default class WallabagSyncPlugin extends Plugin {
 				folder: s.folder, scope: s.scope, sinceDays: s.sinceDays, updateMode: s.updateMode,
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
 				includeTags: parseTagList(s.includeTags ?? ''), excludeTags: parseTagList(s.excludeTags ?? ''),
-				noteTemplate, tagPrefix: s.tagPrefix, moveNotes: s.moveNotes,
+				noteTemplate, tagPrefix: s.tagPrefix, savePictures: s.savePictures, moveNotes: s.moveNotes,
 				exportPdf: s.exportPdf, pdfFolder: s.pdfFolder,
 			}, s.synced, this.vaultPort(), s.serverUrl, htmlToMarkdown, (id) => client.exportPdf(id), () => this.checkpoint(),
-			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000);
+			() => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000, s.savePictures ? picturePort(this.app) : undefined);
 			if (discard) this.insist = { path: r.errors.some((e) => e.includes('run the command again')) ? discard.path : '', at: Date.now() };
 			if (this.unloaded) { notice?.hide(); return; }
-			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Wallabag but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
+			const msg = `Wallabag: ${r.created} new, ${r.updated} updated, ` + (r.moved ? `${r.moved} moved, ` : '') + (r.pdfs ? `${r.pdfs} PDFs, ` : '') + `${r.skipped} unchanged` + (r.kept ? `, ${r.kept} changed in Wallabag but left alone because the note has (or may have) your edits` : '') + (r.pictures ? `, ${r.pictures} pictures saved` : '') + (r.picturesFailed ? `, ${r.picturesFailed} pictures not available` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[wallabag-sync]', e));
 			notice?.hide();
 			if (!quiet || r.created || r.updated || r.moved || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(discard && r.errors[0] ? `Wallabag: ${r.errors[0]}` : msg, 8000);

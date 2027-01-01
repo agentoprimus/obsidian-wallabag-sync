@@ -15,6 +15,7 @@ export interface PluginSettings {
 	scope: Scope;
 	sinceDays: number;
 	updateMode: UpdateMode;
+	savePictures: boolean;
 	onlyWithAnnotations: boolean;
 	includeTags: string; // comma-separated
 	excludeTags: string; // comma-separated
@@ -40,6 +41,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	scope: 'all',
 	sinceDays: 0,
 	updateMode: 'create-once',
+	savePictures: false,
 	onlyWithAnnotations: false,
 	includeTags: '',
 	excludeTags: '',
@@ -72,7 +74,7 @@ export class WallabagSettingTab extends PluginSettingTab {
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'API client', desc: 'Create an API client in Wallabag under "API clients management", then enter its client ID and secret here. ' +
-					'These values and your password are stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter.', render: () => {} },
+					'These values and your password are stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter (with "Save pictures in the vault", also to the websites the pictures are on).', render: () => {} },
 				{ name: 'Server URL', desc: 'For example https://app.wallabag.it or your own server.', render: (st) => st
 					.addText((t) => t.setPlaceholder('https://app.wallabag.it').setValue(s.serverUrl).onChange(async (v) => {
 						s.serverUrl = normalizeServerUrl(v); s.tokens = null; await save();
@@ -101,6 +103,8 @@ export class WallabagSettingTab extends PluginSettingTab {
 				{ name: 'When an article changes in Wallabag', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it from the template when the article, its annotations or your template change, unless you edited the note: then it is left alone. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
+				{ name: 'Save pictures in the vault', desc: 'Saves the pictures in new and updated notes as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. The plugin loads them from the websites they are on. What cannot be loaded keeps its web address; if a site does not answer, the plugin tries again later.', render: (st) => st
+					.addToggle((t) => t.setValue(s.savePictures).onChange(async (v) => { s.savePictures = v; await save(); })) },
 				{ name: 'Save a PDF of each article', desc: 'Downloads Wallabag\'s PDF export for each new note. Link it from your note template with {{pdf_link}}, e.g. "annotation-target: {{pdf_link}}" for the Annotator plugin.', render: (st) => st
 					.addToggle((t) => t.setValue(s.exportPdf).onChange(async (v) => { s.exportPdf = v; await save(); })) },
 				{ name: 'PDF folder', desc: 'Empty = next to the note. Example: Wallabag/PDF.', render: (st) => st
