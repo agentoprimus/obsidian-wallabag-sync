@@ -3,6 +3,7 @@ import type { WallabagEntry } from './types';
 import { annotationsMarkdown, entryVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
 import { WallabagError } from './api';
 import { findPictures, PictureSaver, sameEitherWay, isDue, type Pending, type PicturePort } from './pictures';
+import { checkTail, joinOwn, splitOwn } from './own';
 import { hashText, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type Scope = 'unread' | 'archived' | 'starred' | 'all';
@@ -35,6 +36,7 @@ export interface SyncedRecord {
 	created?: string; // the entry's creation time: after a move to another server the same id is a different article
 	pics?: Pending; // pictures are missing that may come later
 	kept?: string; // signature of the change we did not apply because the user edited the note
+	unclear?: string; // hash of the whole note when we could not tell whose the text below ours is (goes with `kept`)
 	dir?: string; // the folder we chose; a note that is somewhere else was moved by the user and stays there
 	pdf?: string; // the PDF we saved for it
 	text?: boolean; // the note has the article text
@@ -154,7 +156,7 @@ const writesId = (template: string) => !template || /^wallabag_id:/m.test(frontM
 
 /** Is the file at the record's path still this article's note, and not another file that took its name? */
 export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, id: number): boolean {
-	return (!!rec.hash && hashText(text) === rec.hash) || hasId(text, id) || !writesId(noteTemplate);
+	return (!!rec.hash && !!splitOwn(text, rec.hash)) || hasId(text, id) || !writesId(noteTemplate);
 }
 
 const writesText = (template: string) => !template || /\{\{\s*content/.test(template);
@@ -185,7 +187,7 @@ function claimer(synced: Record<string, SyncedRecord>): (path: string, key: stri
 async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: string) => boolean): Promise<string | null> {
 	if (!prev.was || !vault.isNote(prev.was)) return null;
 	const text = await vault.read(prev.was);
-	return ours(text) || (!!prev.hash && hashText(text) === prev.hash) ? prev.was : null;
+	return ours(text) || (!!prev.hash && !!splitOwn(text, prev.hash)) ? prev.was : null;
 }
 
 const MARK = '\u0001';
@@ -198,12 +200,13 @@ const CHECKPOINT_EVERY = 25;
 
 /** Pictures that could not be loaded earlier: another try, unless the user has edited the note. null = the plugin was switched off. */
 async function latePictures(rec: SyncedRecord, vault: VaultPort, pictures: PictureSaver, article: string | null, cancelled?: () => boolean): Promise<SyncedRecord | null> {
-	const old = await vault.read(rec.path);
-	if (hashText(old) !== rec.hash) return { ...rec, pics: undefined };
+	const full = await vault.read(rec.path), own = splitOwn(full, rec.hash ?? '');
+	if (!own) return { ...rec, pics: undefined };
+	const old = own.ours;
 	const text = await pictures.localize(old, rec.path, article);
 	if (cancelled?.()) return null;
 	stillThere(vault, rec.path);
-	if (text !== old && !(await vault.replace(rec.path, text, rec.hash))) return { ...rec, pics: undefined };
+	if (text !== old && !(await vault.replace(rec.path, joinOwn(text, own.tail), hashText(full)))) return splitOwn(await vault.read(rec.path), rec.hash ?? '') ? rec : { ...rec, pics: undefined }; // text added below meanwhile: again next time
 	const now: SyncedRecord = { ...rec, hash: hashText(text), pics: pictures.pending(rec.pics) };
 	return now;
 }
@@ -308,12 +311,16 @@ export async function syncEntries(
 			}
 			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
 			const sig = signature(e, outKey);
-			let current = '', edited = false;
+			let current = '', edited = false, whole = '', tail = '', unclear = false;
 			if (prev) {
 				if (!force && !prev.kept && prev.signature === sig && prev.hash) { r.skipped++; continue; }
-				current = await vault.read(prev.path);
-				edited = !!prev.hash && hashText(current) !== prev.hash;
-				if (!force && prev.kept === sig && (edited || !prev.hash)) {
+				current = whole = await vault.read(prev.path);
+				if (prev.hash) {
+					const own = splitOwn(whole, prev.hash);
+					edited = !own;
+					if (own && !force) ({ ours: current, tail } = own); // what the user added below our part stays there
+				}
+				if (!force && prev.kept === sig && (edited || !prev.hash || prev.unclear === hashText(whole))) {
 					// The user edited this note (or we can't tell): never overwrite it.
 					r.skipped++;
 					continue;
@@ -350,7 +357,22 @@ export async function syncEntries(
 						await checkpoint();
 						continue;
 					}
-					current = await vault.read(path);
+					current = whole = await vault.read(path);
+				}
+			}
+
+			let adopted = false, behind = false; // behind: our record is older than the note
+			const ownPdf = (p: string) => p || joinPath(cleanFolder(settings.pdfFolder?.trim() ?? '') || splitPath(path)[0], splitPath(path)[1].replace(/\.md$/, '.pdf'));
+			if (prev && !force) {
+				const now = noteText({ ...vars, pdf_link: settings.exportPdf ? `[[${ownPdf(prev.pdf ?? '')}]]` : '', pdf_path: settings.exportPdf ? ownPdf(prev.pdf ?? '') : '' }, settings.noteTemplate);
+				if (tail) {
+					const own = checkTail({ ours: current, tail }, now);
+					if (own) { behind = !own.tail; ({ ours: current, tail } = own); } else { current = whole; tail = ''; edited = unclear = true; }
+				}
+				if (edited || !prev.hash) {
+					// Another device has written what we would write now, and the user added something below it.
+					const own = splitOwn(whole, hashText(known(now)));
+					if (own?.tail.trim()) { ({ ours: current, tail } = own); edited = unclear = false; adopted = behind = true; }
 				}
 			}
 
@@ -362,12 +384,12 @@ export async function syncEntries(
 				const pdfDir = cleanFolder(settings.pdfFolder?.trim() ?? '') || noteDir;
 				pdf = prev?.pdf || joinPath(pdfDir, name.replace(/\.md$/, '.pdf'));
 				havePdf = await vault.exists(pdf);
-				if (havePdf && (!prev || (prev.hash && !prev.pdf && !edited) || Object.entries(synced).some(([k, x]) => k !== id && x.pdf === pdf))) { pdf = (await freePath(pdf, e.id, vault)).path; havePdf = false; } // another article's PDF
+				if (havePdf && (!prev || (prev.hash && !prev.pdf && !edited && !behind) || Object.entries(synced).some(([k, x]) => k !== id && x.pdf === pdf))) { pdf = (await freePath(pdf, e.id, vault)).path; havePdf = false; } // another article's PDF
 			}
 			const setPdf = (p: string) => { vars.pdf_link = p ? `[[${p}]]` : ''; vars.pdf_path = p; };
 			setPdf(havePdf ? pdf : '');
 
-			if (prev && (!prev.hash || edited) && !force) {
+			if (prev && (!prev.hash || edited) && !force && !adopted) {
 				// The text is not what we remember writing. It is still untouched if it is what we would write now: the last sync was
 				// interrupted before it saved its records, or another device wrote the note. Notes from before 0.8.0 have no hash;
 				// they may lack the newest annotations, which those versions did not notice, or show an earlier status.
@@ -384,8 +406,8 @@ export async function syncEntries(
 				}
 				if (!same) {
 					// Without a hash we can't tell what changed; stay quiet only if it is surely nothing in Wallabag.
-					if (edited ? prev.signature !== sig : prev.updatedAt !== e.updated_at || list.length > 0) r.kept++; else r.skipped++;
-					synced[id] = { ...prev, path, created, dir, kept: sig };
+					if (prev.kept !== sig && (edited ? prev.signature !== sig : prev.updatedAt !== e.updated_at || list.length > 0)) r.kept++; else r.skipped++;
+					synced[id] = { ...prev, path, created, dir, kept: sig, unclear: unclear ? hashText(whole) : undefined };
 					continue;
 				}
 			}
@@ -428,16 +450,17 @@ export async function syncEntries(
 					if (cancelled?.()) { r.created++; break; }
 					stillThere(vault, path);
 					if (full === text || await vault.replace(path, full, hashText(text))) { record.hash = hashText(full); record.pics = pictures.pending(); }
+					else if (splitOwn(await vault.read(path), record.hash ?? '')) record.pics = [0, 0]; // text added below meanwhile: the next sync goes on
 					else record.kept = sig; // the user was faster
 				}
 				r.created++;
 			} else if (!force && sameText(current, known(noteText({ ...vars, synced_date: MARK }, settings.noteTemplate)), MARK)) { // at most the date of the sync differs: nothing to write
 				record.hash = hashText(current);
 				r.skipped++;
-			} else if (await vault.replace(path, text, hashText(current))) {
+			} else if (await vault.replace(path, joinOwn(text, tail), hashText(whole))) {
 				r.updated++;
 			} else { // edited while we were working
-				synced[id] = { ...prev, path, created, dir, kept: sig };
+				synced[id] = { ...prev, path, created, dir, kept: sig, unclear: undefined };
 				r.kept++;
 				continue;
 			}

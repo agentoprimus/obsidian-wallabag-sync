@@ -1,12 +1,12 @@
 {
 	"name": "obsidian-wallabag-sync",
-	"version": "0.9.1",
+	"version": "0.10.0",
 	"description": "Sync articles and annotations from Wallabag into Obsidian notes",
 	"main": "main.js",
 	"type": "module",
 	"scripts": {
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
-		"test": "esbuild test/core.test.ts --bundle --platform=node --format=esm --outfile=.test/core.test.mjs --log-level=warning && node --test .test/core.test.mjs"
+		"test": "esbuild test/core.test.ts test/own.test.ts test/own2.test.ts --bundle --platform=node --format=esm --outdir=.test --out-extension:.js=.mjs --log-level=warning && node --test .test/core.test.mjs .test/own.test.mjs .test/own2.test.mjs"
 	},
 	"license": "MIT",
 	"devDependencies": {

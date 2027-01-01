@@ -1,6 +1,6 @@
 // End-to-end: real Obsidian (started separately with --remote-debugging-port=9229 on the registered test vault),
 // connect over CDP, enable the plugin, run the sync command, report the notes it wrote.
-import { chromium } from 'playwright';
+import { chromium } from '/home/dev/agent/actor-site-audit/node_modules/playwright/index.mjs';
 const b = await chromium.connectOverCDP('http://127.0.0.1:9229');
 let win = null;
 for (let i = 0; i < 40 && !win; i++) {
