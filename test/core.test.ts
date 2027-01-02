@@ -2,6 +2,9 @@
 // local test Wallabag when WB_URL etc. are set (see test/README.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './faults';
+import './faults-own';
+import './unsaved';
 import { checkTail, joinOwn, splitOwn } from '../src/core/own';
 import { hashText, normalizeServerUrl, sanitizeFileName, yamlString, renderTemplate } from '../src/core/text';
 import { entryVariables, noteFileName, noteText } from '../src/core/note';

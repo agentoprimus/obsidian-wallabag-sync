@@ -1,7 +1,7 @@
 import { App, htmlToMarkdown, Modal, normalizePath, Notice, Plugin, requireApiVersion, requestUrl, Setting, TFile, TFolder } from 'obsidian';
 import { WallabagClient, WallabagError } from './core/api';
 import { entryUrls, isStillOurs, ownsNote, parseTagList, scopeToQuery, syncEntries, type SyncedRecord, type VaultPort } from './core/sync';
-import { hashText } from './core/text';
+import { replaceNote, saveOpen } from './replace-note';
 import { picturePort } from './picture-port';
 import type { HttpFn, WallabagEntry } from './core/types';
 import { DEFAULT_SETTINGS, WallabagSettingTab, type PluginSettings } from './settings';
@@ -204,11 +204,7 @@ export default class WallabagSyncPlugin extends Plugin {
 				return f instanceof TFile ? vault.read(f) : '';
 			},
 			create: async (p, text) => { await vault.create(normalizePath(p), text); },
-			replace: async (p, text, expectedHash) => {
-				let ok = false;
-				await vault.process(file(p), (cur) => { ok = hashText(cur) === expectedHash; return ok ? text : cur; });
-				return ok;
-			},
+			replace: async (p, text, expectedHash) => replaceNote(this.app, file(p), text, expectedHash),
 			createBinary: async (p, data) => { await vault.createBinary(normalizePath(p), data); },
 			rename: async (from, to) => {
 				const f = vault.getAbstractFileByPath(normalizePath(from));
@@ -309,6 +305,7 @@ export default class WallabagSyncPlugin extends Plugin {
 				...scopeToQuery(s.scope), since,
 				onPage: (page, pages) => notice?.setMessage(`Wallabag: fetching page ${page} of ${pages}…`),
 			});
+			if (discard) await saveOpen(this.app, discard.path);
 			const r = await syncEntries(entries, {
 				folder: s.folder, scope: s.scope, sinceDays: s.sinceDays, updateMode: s.updateMode,
 				onlyWithAnnotations: s.onlyWithAnnotations, fileNameTemplate: s.fileNameTemplate,
